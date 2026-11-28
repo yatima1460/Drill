@@ -39,6 +39,17 @@ pub fn default_roots_with_cancel(cancel: &AtomicBool) -> Vec<PathBuf> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    let env_vars: Vec<(String, String)> = std::env::vars_os()
+        .filter_map(|(key, value)| {
+            let key = key.into_string().ok()?;
+            let value = value.into_string().ok()?;
+            (!value.is_empty()).then_some((key, value))
+        })
+        .collect();
+    let var_refs: Vec<(&str, &str)> = env_vars
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
     let mut roots = Vec::new();
     for line in config
         .lines()
@@ -48,15 +59,9 @@ pub fn default_roots_with_cancel(cancel: &AtomicBool) -> Vec<PathBuf> {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let mut expanded = line.to_string();
-        if expanded.starts_with('~') {
-            expanded = format!("{}{}", home.to_string_lossy(), &expanded[1..]);
-        }
-        for (key, value) in std::env::vars_os() {
-            if let (Some(key), Some(value)) = (key.to_str(), value.to_str()) {
-                expanded = expanded.replace(&format!("%{key}%"), value);
-            }
-        }
+        let Some(expanded) = expand_root_line(line, &home, &var_refs) else {
+            continue;
+        };
         let candidates: Vec<PathBuf> = if let Some(suffix) = expanded.strip_prefix("*:") {
             ('C'..='Z')
                 .map(|drive| PathBuf::from(format!("{drive}:{suffix}")))
@@ -123,6 +128,47 @@ pub fn default_roots_with_cancel(cancel: &AtomicBool) -> Vec<PathBuf> {
     roots.sort();
     roots.dedup();
     roots
+}
+
+/// Expands leading `~` and `%VAR%` placeholders, returning `None` if a `%VAR%` is unset.
+fn expand_root_line(line: &str, home: &Path, vars: &[(&str, &str)]) -> Option<String> {
+    let mut out = String::with_capacity(line.len());
+    let rest = if let Some(after_tilde) = line.strip_prefix('~') {
+        out.push_str(&home.to_string_lossy());
+        after_tilde
+    } else {
+        line
+    };
+    let mut cursor = 0;
+    while let Some(rel_start) = rest[cursor..].find('%') {
+        let start = cursor + rel_start;
+        out.push_str(&rest[cursor..start]);
+        let after_open = start + 1;
+        if let Some(rel_end) = rest[after_open..].find('%') {
+            let end = after_open + rel_end;
+            let key = &rest[after_open..end];
+            if is_env_placeholder(key) {
+                let (_, value) = vars.iter().find(|(name, _)| {
+                    if cfg!(windows) {
+                        name.eq_ignore_ascii_case(key)
+                    } else {
+                        *name == key
+                    }
+                })?;
+                out.push_str(value);
+                cursor = end + 1;
+                continue;
+            }
+        }
+        out.push('%');
+        cursor = after_open;
+    }
+    out.push_str(&rest[cursor..]);
+    Some(out)
+}
+
+fn is_env_placeholder(key: &str) -> bool {
+    !key.is_empty() && !key.contains(['/', '\\']) && !key.chars().any(char::is_whitespace)
 }
 
 #[cfg(target_os = "linux")]
@@ -651,5 +697,52 @@ mod tests {
         }
         assert!(names.contains(&"needle-file.txt".to_string()));
         assert!(names.contains(&"needle-folder".to_string()));
+    }
+
+    #[test]
+    fn expand_root_line_handles_tilde_env_vars_and_literal_percents() {
+        let home = Path::new("/home/alice");
+        let vars = [("USER", "alice"), ("USERPROFILE", r"C:\Users\alice")];
+
+        assert_eq!(
+            expand_root_line("~", home, &vars).as_deref(),
+            Some("/home/alice")
+        );
+        assert_eq!(
+            expand_root_line("~/Desktop", home, &vars).as_deref(),
+            Some("/home/alice/Desktop")
+        );
+        assert_eq!(
+            expand_root_line("/run/media/%USER%/*", home, &vars).as_deref(),
+            Some("/run/media/alice/*")
+        );
+        assert_eq!(
+            expand_root_line(r"%USERPROFILE%\Desktop", home, &vars).as_deref(),
+            Some(r"C:\Users\alice\Desktop")
+        );
+        assert_eq!(
+            expand_root_line("~/100%done", home, &vars).as_deref(),
+            Some("/home/alice/100%done")
+        );
+        assert_eq!(
+            expand_root_line("~/50%off/100%done", home, &vars).as_deref(),
+            Some("/home/alice/50%off/100%done")
+        );
+        assert_eq!(expand_root_line("/run/media/%USER%/*", home, &[]), None);
+        assert_eq!(expand_root_line("%APPDATA%", home, &vars), None);
+    }
+
+    #[test]
+    fn linux_roots_include_removable_mount_locations() {
+        let roots: Vec<&str> = include_str!("../../../src/assets/roots_linux.txt")
+            .lines()
+            .map(str::trim)
+            .collect();
+        for expected in ["/run/media/%USER%/*", "/media/%USER%/*", "/mnt/*"] {
+            assert!(
+                roots.contains(&expected),
+                "roots_linux.txt missing {expected}"
+            );
+        }
     }
 }
