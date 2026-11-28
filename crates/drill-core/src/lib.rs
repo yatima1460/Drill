@@ -1,12 +1,13 @@
 #![forbid(unsafe_code)]
-use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::SystemTime;
+mod priority;
+use priority::Priority;
 #[cfg(any(windows, test))]
 mod windows_startup;
 pub use drill_query::{matches, MatchKind, SearchQuery};
@@ -158,61 +159,22 @@ impl FileFilter {
     }
 }
 
-type Priority = Reverse<(bool, bool, usize, usize, Reverse<u64>, PathBuf)>;
-
-fn priority(path: PathBuf) -> Priority {
-    static DICTIONARY: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    let words = DICTIONARY.get_or_init(|| {
-        include_str!("../../../src/assets/wordsalpha.txt")
-            .lines()
-            .collect()
-    });
-    let name = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_lowercase();
-    let text = path.to_string_lossy();
+fn dir_metadata(path: &Path) -> (bool, u64) {
+    let metadata = fs::metadata(path).ok();
     #[cfg(windows)]
     let system_attribute = {
         use std::os::windows::fs::MetadataExt;
-        fs::metadata(&path)
-            .map(|m| m.file_attributes() & 0x6 != 0)
-            .unwrap_or(false)
+        metadata
+            .as_ref()
+            .is_some_and(|m| m.file_attributes() & 0x6 != 0)
     };
     #[cfg(not(windows))]
     let system_attribute = false;
-    let hidden = system_attribute
-        || name.starts_with('.')
-        || name.ends_with('~')
-        || name.ends_with(".app")
-        || [
-            "/System",
-            "/Library",
-            "/private",
-            "/usr",
-            "/bin",
-            "/sbin",
-            "C:\\Windows",
-            "C:\\ProgramData",
-        ]
-        .iter()
-        .any(|p| text.starts_with(p));
-    let depth = path.components().count();
-    let len = text.len();
-    let modified = fs::metadata(&path)
-        .and_then(|m| m.modified())
-        .ok()
+    let modified = metadata
+        .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
-    Reverse((
-        !words.contains(name.as_str()),
-        hidden,
-        depth,
-        len,
-        Reverse(modified),
-        path,
-    ))
+    (system_attribute, modified)
 }
 
 // Resolve the containing directory so overlapping roots agree, while keeping a
@@ -331,6 +293,8 @@ impl Search {
         let paused = Arc::new(AtomicBool::new(false));
         let (tx, receiver) = mpsc::sync_channel(512);
         let cancel = Arc::new(AtomicBool::new(false));
+        let home = Arc::new(priority::current_home());
+        let system_roots = Arc::new(priority::current_system_roots());
         let mut visited = HashSet::new();
         let roots: Vec<PathBuf> = roots
             .into_iter()
@@ -345,7 +309,12 @@ impl Search {
             .iter()
             .take_while(|_| !startup_cancel.load(Ordering::Relaxed))
             .cloned()
-            .map(priority)
+            .map(|path| {
+                let (system_attribute, modified) = dir_metadata(&path);
+                let tier =
+                    priority::root_tier(&path, system_attribute, home.as_deref(), &system_roots);
+                priority::rank_dir(path, tier, modified)
+            })
             .collect();
         let outstanding = queue.len();
         let work = Arc::new((
@@ -368,8 +337,10 @@ impl Search {
                 (tx.clone(), cancel.clone(), work.clone(), query.clone());
             let paused = paused.clone();
             let previews = previews.clone();
+            let home = home.clone();
+            let system_roots = system_roots.clone();
             workers.push(thread::spawn(move || loop {
-                let dir = {
+                let (parent_tier, dir) = {
                     let (lock, cv) = &*work;
                     let mut state = lock.lock().unwrap();
                     loop {
@@ -377,8 +348,9 @@ impl Search {
                             return;
                         }
                         if !paused.load(Ordering::Relaxed) {
-                            if let Some(Reverse((_, _, _, _, _, dir))) = state.queue.pop() {
-                                break dir;
+                            if let Some(std::cmp::Reverse((tier, _, _, _, dir))) = state.queue.pop()
+                            {
+                                break (tier, dir);
                             }
                         }
                         state = cv.wait(state).unwrap();
@@ -393,13 +365,27 @@ impl Search {
                         let path = item.path();
                         let Ok(kind) = item.file_type() else { continue };
                         let accepted = filter.accepts(&path, kind);
+                        let mut file_name = None;
                         if kind.is_dir()
                             && !kind.is_symlink()
                             && !(filter == FileFilter::MacBundles && accepted)
                         {
                             let canonical =
                                 fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                            let ranked = priority(path.clone());
+                            let name = item.file_name().to_string_lossy().into_owned();
+                            let (system_attribute, modified) = dir_metadata(&path);
+                            let tier = priority::child_tier(
+                                parent_tier,
+                                &path,
+                                &name,
+                                system_attribute,
+                                home.as_deref(),
+                                &system_roots,
+                            );
+                            let ranked = priority::rank_dir(path.clone(), tier, modified);
+                            if accepted {
+                                file_name = Some(name);
+                            }
                             let (lock, cv) = &*work;
                             let mut state = lock.lock().unwrap();
                             if state.visited.insert(canonical) {
@@ -411,7 +397,8 @@ impl Search {
                         if !accepted {
                             continue;
                         }
-                        let name = item.file_name().to_string_lossy().into_owned();
+                        let name = file_name
+                            .unwrap_or_else(|| item.file_name().to_string_lossy().into_owned());
                         let rank = if filter != FileFilter::All
                             && path
                                 .file_stem()
@@ -593,14 +580,91 @@ mod tests {
         assert!(defaults.contains(&PathBuf::from("/home/example/.local/share/applications")));
     }
 
+    fn collect_names(search: Search) -> Vec<String> {
+        let mut names = Vec::new();
+        loop {
+            match search
+                .receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+            {
+                Ok((_, entry)) => names.push(entry.name),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return names,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("search did not complete within five seconds")
+                }
+            }
+        }
+    }
+
     #[test]
-    fn priorities_favor_dictionary_and_visible_directories() {
-        let dictionary = priority(PathBuf::from("/home/user/music"));
-        let nondictionary = priority(PathBuf::from("/home/user/zzzzqxyz"));
-        assert!(dictionary > nondictionary);
-        let visible = priority(PathBuf::from("/home/user/zzzzqxyz"));
-        let hidden = priority(PathBuf::from("/home/user/.zzzzqxyz"));
-        assert!(visible > hidden);
+    fn priorities_favor_curated_and_visible_user_directories() {
+        let home = Path::new("/home/user");
+        let curated = priority::rank_dir(
+            home.join("Desktop"),
+            priority::root_tier(&home.join("Desktop"), false, Some(home), &[]),
+            0,
+        );
+        let visible = priority::rank_dir(
+            home.join("2026_vacanze"),
+            priority::dir_tier(
+                &home.join("2026_vacanze"),
+                "2026_vacanze",
+                false,
+                Some(home),
+                &[],
+            ),
+            0,
+        );
+        let black_hole = priority::rank_dir(
+            home.join("node_modules"),
+            priority::dir_tier(
+                &home.join("node_modules"),
+                "node_modules",
+                false,
+                Some(home),
+                &[],
+            ),
+            1_000,
+        );
+        let hidden = priority::rank_dir(
+            home.join(".zzzzqxyz"),
+            priority::dir_tier(&home.join(".zzzzqxyz"), ".zzzzqxyz", false, Some(home), &[]),
+            1_000,
+        );
+        assert!(curated > visible);
+        assert!(visible > black_hole);
+        assert!(black_hole > hidden);
+    }
+
+    #[test]
+    fn demoted_trees_remain_searchable() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        for dir in [
+            ".git/objects",
+            "node_modules/chalk/source",
+            "Foo.app/Contents/Resources",
+            ".hidden",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in [
+            ".git/objects/needle-git.txt",
+            "node_modules/chalk/source/needle-nm.txt",
+            "Foo.app/Contents/Resources/needle-app.txt",
+            ".hidden/needle-hidden.txt",
+        ] {
+            fs::write(root.join(file), "x").unwrap();
+        }
+        let names = collect_names(Search::start("needle".into(), vec![root.to_path_buf()]));
+        for expected in [
+            "needle-git.txt",
+            "needle-nm.txt",
+            "needle-app.txt",
+            "needle-hidden.txt",
+        ] {
+            assert!(names.contains(&expected.to_string()), "missing {expected}");
+        }
     }
     #[test]
     fn cancellation_completes_even_when_results_are_not_consumed() {
@@ -632,23 +696,10 @@ mod tests {
         let root = directory.path();
         fs::create_dir_all(root.join("needle-folder")).unwrap();
         fs::write(root.join("needle-file.txt"), "x").unwrap();
-        let search = Search::start(
+        let names = collect_names(Search::start(
             "needle".into(),
             vec![root.to_path_buf(), root.join("needle-folder")],
-        );
-        let mut names = Vec::new();
-        loop {
-            match search
-                .receiver
-                .recv_timeout(std::time::Duration::from_secs(5))
-            {
-                Ok((_, e)) => names.push(e.name),
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    panic!("search did not complete within five seconds")
-                }
-            }
-        }
+        ));
         assert!(names.contains(&"needle-file.txt".to_string()));
         assert!(names.contains(&"needle-folder".to_string()));
     }
