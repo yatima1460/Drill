@@ -13,9 +13,10 @@ typedef struct DrillSearch DrillSearch;
 
 /* Pointers are borrowed for this call only. Copy path_len bytes for filesystem
  * identity and use name (NUL-terminated UTF-8) for display. rank is 0 for an
- * exact match and 1 for a partial match. Unknown size and modification time
- * are UINT64_MAX and INT64_MIN. Time is Unix seconds rounded down plus
- * modified_nanos in [0, 999999999], or zero nanos for an unknown time. */
+ * exact match, 1 for a prefix match, and 2 for a partial match. Unknown size
+ * and modification time are UINT64_MAX and INT64_MIN. Time is Unix seconds
+ * rounded down plus modified_nanos in [0, 999999999], or zero nanos for an
+ * unknown time. */
 typedef void (*DrillHitCallback)(void *ctx, const uint8_t *path, size_t path_len,
                                  const char *name, uint8_t rank, bool is_dir,
                                  uint64_t size, int64_t modified_seconds, uint32_t modified_nanos);

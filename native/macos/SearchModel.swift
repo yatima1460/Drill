@@ -156,6 +156,7 @@ final class SearchModel: ObservableObject {
     private let pageSize: Int
     private var limit: Int
     private var exactCount = 0
+    private var prefixCount = 0
     private var lookahead: SearchRow?
     private var handle: OpaquePointer?
     private var polling: Task<Void, Never>?
@@ -212,6 +213,7 @@ final class SearchModel: ObservableObject {
         selection = nil
         rows.removeAll()
         exactCount = 0
+        prefixCount = 0
         limit = pageSize
         validationMessage = nil
         guard !query.utf8.contains(0) else {
@@ -357,7 +359,12 @@ final class SearchModel: ObservableObject {
                 rows.insert(contentsOf: exact, at: exactCount)
                 exactCount += exact.count
             }
-            rows.append(contentsOf: batch.filter { $0.rank != 0 })
+            let prefix = batch.filter { $0.rank == 1 }
+            if !prefix.isEmpty {
+                rows.insert(contentsOf: prefix, at: exactCount + prefixCount)
+                prefixCount += prefix.count
+            }
+            rows.append(contentsOf: batch.filter { $0.rank >= 2 })
         }
     }
 }

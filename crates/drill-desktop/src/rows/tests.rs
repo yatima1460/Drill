@@ -31,26 +31,33 @@ fn names(rows: &Rows) -> Vec<&str> {
 
 #[test]
 fn streaming_exact_hits_preserve_rank_order_and_selected_identity() {
-    use MatchKind::{Exact, Partial};
-    for initial_selection in [None, Some(0), Some(1), Some(2)] {
+    use MatchKind::{Exact, Partial, Prefix};
+    for initial_selection in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
         let mut rows = Rows::new();
         rows.append(vec![
-            hit(Partial, "p1"),
+            hit(Partial, "pa1"),
+            hit(Prefix, "pr1"),
             hit(Exact, "e1"),
-            hit(Partial, "p2"),
+            hit(Partial, "pa2"),
+            hit(Prefix, "pr2"),
         ]);
-        assert_eq!(names(&rows), ["e1", "p1", "p2"]);
+        assert_eq!(names(&rows), ["e1", "pr1", "pr2", "pa1", "pa2"]);
         let selected_id = initial_selection.and_then(|index| rows.id(index));
         if let Some(id) = selected_id {
             assert!(rows.select(id));
             assert!(!rows.select(id));
         }
-        rows.append(vec![hit(Exact, "e2"), hit(Partial, "p3"), hit(Exact, "e3")]);
-        rows.append(vec![hit(Partial, "p4")]);
+        rows.append(vec![
+            hit(Exact, "e2"),
+            hit(Partial, "pa3"),
+            hit(Prefix, "pr3"),
+            hit(Exact, "e3"),
+        ]);
+        rows.append(vec![hit(Partial, "pa4"), hit(Prefix, "pr4")]);
         rows.append(vec![hit(Exact, "e4")]);
         assert_eq!(
             names(&rows),
-            ["e1", "e2", "e3", "e4", "p1", "p2", "p3", "p4"]
+            ["e1", "e2", "e3", "e4", "pr1", "pr2", "pr3", "pr4", "pa1", "pa2", "pa3", "pa4"]
         );
         assert_eq!(rows.selected.and_then(|index| rows.id(index)), selected_id);
     }

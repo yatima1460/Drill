@@ -6,16 +6,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 fn classify(app: &DesktopApp, query: &SearchQuery) -> Option<MatchKind> {
     let filename = app.path.file_name()?.to_string_lossy();
-    let mut partial = false;
+    let mut best: Option<MatchKind> = None;
     for value in [app.display_name.as_str(), &app.id, &filename] {
-        match query.classify(value) {
-            Some(MatchKind::Exact) => return Some(MatchKind::Exact),
-            Some(MatchKind::Partial) => partial = true,
-            None => {}
+        if let Some(rank) = query.classify(value) {
+            if rank == MatchKind::Exact {
+                return Some(MatchKind::Exact);
+            }
+            best = Some(best.map_or(rank, |current| current.min(rank)));
         }
     }
-    (partial || (!app.keywords.is_empty() && query.classify(&app.keywords).is_some()))
-        .then_some(MatchKind::Partial)
+    best.or_else(|| {
+        (!app.keywords.is_empty() && query.classify(&app.keywords).is_some())
+            .then_some(MatchKind::Partial)
+    })
 }
 
 // GIO chooses the visible desktop file for each registered app ID, including
@@ -120,6 +123,9 @@ mod tests {
             ("urejevalnik", MatchKind::Exact),
             ("suite-editor.desktop", MatchKind::Exact),
             ("editor.desktop", MatchKind::Exact),
+            ("urej", MatchKind::Prefix),
+            ("suite-", MatchKind::Prefix),
+            ("valnik", MatchKind::Partial),
             ("writing", MatchKind::Partial),
             ("*editor.desktop", MatchKind::Partial),
             ("regex:^urej", MatchKind::Partial),
