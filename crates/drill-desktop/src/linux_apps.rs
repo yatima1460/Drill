@@ -5,6 +5,9 @@ use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn classify(app: &DesktopApp, query: &SearchQuery) -> Option<MatchKind> {
+    if query.matches_path() {
+        return query.classify(&app.path.to_string_lossy());
+    }
     let filename = app.path.file_name()?.to_string_lossy();
     let mut partial = false;
     for value in [app.display_name.as_str(), &app.id, &filename] {
@@ -124,6 +127,7 @@ mod tests {
             ("*editor.desktop", MatchKind::Partial),
             ("regex:^urej", MatchKind::Partial),
             ("glob:*writing*", MatchKind::Partial),
+            ("glob:**/suite/editor.desktop", MatchKind::Partial),
         ] {
             let hits = search(query);
             assert_eq!(hits.len(), 1, "{query}");

@@ -40,7 +40,10 @@ enum Matcher {
         #[cfg(any(windows, test, feature = "windows-lookups"))]
         literal_exe: Option<String>,
     },
-    Glob(regex::Regex),
+    Glob {
+        regex: regex::Regex,
+        matches_path: bool,
+    },
     Regex(regex::Regex),
     Invalid(String),
 }
@@ -72,7 +75,10 @@ impl SearchQuery {
         {
             return Self::pattern("glob", pattern, |pattern| {
                 glob::compile(pattern)
-                    .map(Matcher::Glob)
+                    .map(|glob| Matcher::Glob {
+                        regex: glob.regex,
+                        matches_path: glob.matches_path,
+                    })
                     .map_err(str::to_owned)
             });
         }
@@ -165,10 +171,21 @@ impl SearchQuery {
         matches!(&self.0, Matcher::Text {filename, ..} if !filename.is_empty() && *filename == normalized(stem))
     }
 
+    /// Whether this query matches against full paths rather than filenames alone.
+    pub fn matches_path(&self) -> bool {
+        matches!(
+            &self.0,
+            Matcher::Glob {
+                matches_path: true,
+                ..
+            }
+        )
+    }
+
     pub fn classify(&self, name: &str) -> Option<MatchKind> {
         let (filename, tokens) = match &self.0 {
-            Matcher::Glob(glob) => {
-                return glob
+            Matcher::Glob { regex, .. } => {
+                return regex
                     .is_match(normalized(name).as_str())
                     .then_some(MatchKind::Partial)
             }
@@ -358,6 +375,28 @@ mod tests {
         assert!(!SearchQuery::parse("Notes").exact_stem("notebook"));
         assert!(!SearchQuery::parse("glob:note*").exact_stem("notes"));
         assert!(!SearchQuery::parse("").exact_stem(""));
+    }
+
+    #[test]
+    fn path_aware_globs_detect_separators_and_tree_wildcards() {
+        for pattern in [
+            "glob:**/report.txt",
+            "glob:docs/*.md",
+            "glob:{a/b,c}",
+            "glob:<sub/:1>file.txt",
+            "**/report.txt",
+            "docs/*.md",
+        ] {
+            let query = SearchQuery::parse(pattern);
+            assert_eq!(query.error(), None, "{pattern:?}");
+            assert!(query.matches_path(), "{pattern:?} should match full paths");
+        }
+        for pattern in ["*.md", "glob:page?.pdf", "regex:a/b", "plain", "fuzzy:a/b"] {
+            assert!(
+                !SearchQuery::parse(pattern).matches_path(),
+                "{pattern:?} should not match full paths"
+            );
+        }
     }
 
     #[test]

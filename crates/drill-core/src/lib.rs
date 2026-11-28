@@ -418,6 +418,8 @@ impl Search {
                                 .is_some_and(|stem| query.exact_stem(&stem.to_string_lossy()))
                         {
                             Some(MatchKind::Exact)
+                        } else if query.matches_path() {
+                            query.classify(&path.to_string_lossy())
                         } else {
                             query.classify(&name)
                         };
@@ -651,5 +653,47 @@ mod tests {
         }
         assert!(names.contains(&"needle-file.txt".to_string()));
         assert!(names.contains(&"needle-folder".to_string()));
+    }
+
+    #[test]
+    fn path_aware_globs_match_full_paths_while_filename_globs_match_names() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        let docs_report = root.join("docs/report.txt");
+        let other_report = root.join("other/report.txt");
+        let nested_report = root.join("docs/nested/report.txt");
+        for path in [&docs_report, &other_report, &nested_report] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x").unwrap();
+        }
+        let collect = |query: &str| {
+            let search = Search::start(query.into(), vec![root.to_path_buf()]);
+            let mut found = Vec::new();
+            loop {
+                match search
+                    .receiver
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                {
+                    Ok((_, entry)) => found.push(entry.path),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        panic!("{query:?} did not complete within five seconds")
+                    }
+                }
+            }
+            found.sort();
+            found
+        };
+
+        assert_eq!(
+            collect("glob:**/docs/report.txt"),
+            vec![docs_report.clone()]
+        );
+        let mut expected_nested = vec![docs_report.clone(), nested_report.clone()];
+        expected_nested.sort();
+        assert_eq!(collect("glob:**/docs/**/report.txt"), expected_nested);
+        let mut expected_all = vec![docs_report, other_report, nested_report];
+        expected_all.sort();
+        assert_eq!(collect("*.txt"), expected_all);
     }
 }

@@ -16,7 +16,12 @@ const MAX_FIXED_SIZE: usize = 65_536;
 const LITERAL_ESCAPES: &str = "?*$:<>()[]{},";
 type Error = &'static str;
 
-pub(super) fn compile(pattern: &str) -> Result<Regex, Error> {
+pub(super) struct CompiledGlob {
+    pub(super) regex: Regex,
+    pub(super) matches_path: bool,
+}
+
+pub(super) fn compile(pattern: &str) -> Result<CompiledGlob, Error> {
     // Removing combining marks can change which character a backslash escapes.
     // Preserve the input limit before parsing the normalized expression.
     let mut depth = 0_usize;
@@ -46,10 +51,15 @@ pub(super) fn compile(pattern: &str) -> Result<Regex, Error> {
     }
     .sequence("", 0)?;
     validate(&tokens)?;
+    let matches_path = has_path_boundary(&tokens);
     let mut expression = String::from(r"\A");
     encode(&tokens, &mut expression, None);
     expression.push_str(r"\z");
-    Regex::new(&expression).map_err(|_| "pattern is too large to compile")
+    let regex = Regex::new(&expression).map_err(|_| "pattern is too large to compile")?;
+    Ok(CompiledGlob {
+        regex,
+        matches_path,
+    })
 }
 
 type Sequence = Vec<Token>;
@@ -308,6 +318,15 @@ impl Token {
             token => test(token),
         }
     }
+}
+
+fn has_path_boundary(tokens: &[Token]) -> bool {
+    tokens.iter().any(|token| match token {
+        Token::Separator | Token::Tree { .. } => true,
+        Token::Alternatives(branches) => branches.iter().any(|branch| has_path_boundary(branch)),
+        Token::Repeat(branch, _, _) => has_path_boundary(branch),
+        Token::Literal(..) | Token::Class(_) | Token::One | Token::Many { .. } => false,
+    })
 }
 
 fn branch_edge(branch: &[Token], start: bool) -> Option<&Token> {
