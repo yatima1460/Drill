@@ -1,4 +1,6 @@
 //! Search folds case, canonically decomposes filenames, and removes all Unicode marks.
+use std::borrow::Cow;
+
 // Each little-endian record holds inclusive u32 endpoints and a u16 UTF-8 offset and length.
 const RANGES: &[[u8; 12]] = {
     let (records, remainder) = include_bytes!("normalization/ranges.bin").as_chunks();
@@ -7,11 +9,20 @@ const RANGES: &[[u8; 12]] = {
 };
 const REPLACEMENTS: &str = include_str!("normalization/replacements.bin");
 
-pub(crate) fn normalized(text: &str) -> String {
+pub(crate) fn normalized(text: &str) -> Cow<'_, str> {
+    if text
+        .bytes()
+        .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+    {
+        return Cow::Borrowed(text);
+    }
+    if text.is_ascii() {
+        return Cow::Owned(text.to_ascii_lowercase());
+    }
     // Keep whole-string lowercasing: the lowercase form of Greek sigma depends on context.
     let lowercase = text.to_lowercase();
     if lowercase.is_ascii() {
-        return lowercase;
+        return Cow::Owned(lowercase);
     }
     let mut output = String::with_capacity(lowercase.len());
     for c in lowercase.chars() {
@@ -42,11 +53,13 @@ pub(crate) fn normalized(text: &str) -> String {
             }
         }
     }
-    output
+    Cow::Owned(output)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use super::normalized;
 
     #[test]
@@ -63,5 +76,15 @@ mod tests {
         ] {
             assert_eq!(normalized(input), expected);
         }
+    }
+
+    #[test]
+    fn ascii_fast_paths_borrow_lowercase_and_fold_uppercase() {
+        assert!(matches!(
+            normalized("readme.md"),
+            Cow::Borrowed("readme.md")
+        ));
+        assert!(matches!(normalized(""), Cow::Borrowed("")));
+        assert!(matches!(normalized("ReadMe.md"), Cow::Owned(ref folded) if folded == "readme.md"));
     }
 }

@@ -160,7 +160,7 @@ impl FileFilter {
 
 type Priority = Reverse<(bool, bool, usize, usize, Reverse<u64>, PathBuf)>;
 
-fn priority(path: PathBuf) -> Priority {
+fn priority(path: PathBuf, metadata: Option<&fs::Metadata>) -> Priority {
     static DICTIONARY: OnceLock<HashSet<&'static str>> = OnceLock::new();
     let words = DICTIONARY.get_or_init(|| {
         include_str!("../../../src/assets/wordsalpha.txt")
@@ -174,12 +174,10 @@ fn priority(path: PathBuf) -> Priority {
         .to_lowercase();
     let text = path.to_string_lossy();
     #[cfg(windows)]
-    let system_attribute = {
+    let system_attribute = metadata.is_some_and(|m| {
         use std::os::windows::fs::MetadataExt;
-        fs::metadata(&path)
-            .map(|m| m.file_attributes() & 0x6 != 0)
-            .unwrap_or(false)
-    };
+        m.file_attributes() & 0x6 != 0
+    });
     #[cfg(not(windows))]
     let system_attribute = false;
     let hidden = system_attribute
@@ -200,9 +198,8 @@ fn priority(path: PathBuf) -> Priority {
         .any(|p| text.starts_with(p));
     let depth = path.components().count();
     let len = text.len();
-    let modified = fs::metadata(&path)
-        .and_then(|m| m.modified())
-        .ok()
+    let modified = metadata
+        .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs());
     Reverse((
@@ -213,6 +210,40 @@ fn priority(path: PathBuf) -> Priority {
         Reverse(modified),
         path,
     ))
+}
+
+#[derive(Eq, PartialEq)]
+struct QueuedDir {
+    rank: Priority,
+    canonical: PathBuf,
+}
+
+impl QueuedDir {
+    fn new(path: PathBuf, canonical: PathBuf, metadata: Option<&fs::Metadata>) -> Self {
+        Self {
+            rank: priority(path, metadata),
+            canonical,
+        }
+    }
+
+    fn into_paths(self) -> (PathBuf, PathBuf) {
+        let Reverse((_, _, _, _, _, path)) = self.rank;
+        (path, self.canonical)
+    }
+}
+
+impl Ord for QueuedDir {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.rank
+            .cmp(&other.rank)
+            .then_with(|| self.canonical.cmp(&other.canonical))
+    }
+}
+
+impl PartialOrd for QueuedDir {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 // Resolve the containing directory so overlapping roots agree, while keeping a
@@ -258,9 +289,151 @@ impl PreviewPaths {
 }
 
 struct Work {
-    queue: BinaryHeap<Priority>,
+    queue: BinaryHeap<QueuedDir>,
     outstanding: usize,
     visited: HashSet<PathBuf>,
+}
+
+enum SendStatus {
+    Sent,
+    Aborted,
+}
+
+struct ScanContext<'a> {
+    query: &'a SearchQuery,
+    filter: FileFilter,
+    previews: Option<&'a Arc<Mutex<PreviewPaths>>>,
+    tx: &'a mpsc::SyncSender<(MatchKind, Entry)>,
+    paused: &'a AtomicBool,
+    cancel: &'a AtomicBool,
+    work: &'a (Mutex<Work>, Condvar),
+}
+
+fn send_hit(
+    tx: &mpsc::SyncSender<(MatchKind, Entry)>,
+    mut hit: (MatchKind, Entry),
+    paused: &AtomicBool,
+    cancel: &AtomicBool,
+    work: &(Mutex<Work>, Condvar),
+) -> SendStatus {
+    loop {
+        wait_while_paused(paused, cancel, work);
+        if cancel.load(Ordering::Relaxed) {
+            return SendStatus::Aborted;
+        }
+        match tx.try_send(hit) {
+            Ok(()) => return SendStatus::Sent,
+            Err(mpsc::TrySendError::Full(returned)) => {
+                hit = returned;
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => return SendStatus::Aborted,
+        }
+    }
+}
+
+fn scan_directory(
+    dir: &Path,
+    canonical_dir: &Path,
+    ctx: &ScanContext<'_>,
+) -> (Vec<(PathBuf, PathBuf, Option<fs::Metadata>)>, bool) {
+    let mut pending_subdirs = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return (pending_subdirs, false);
+    };
+    for item in entries.flatten() {
+        wait_while_paused(ctx.paused, ctx.cancel, ctx.work);
+        if ctx.cancel.load(Ordering::Relaxed) {
+            return (pending_subdirs, true);
+        }
+        let Ok(kind) = item.file_type() else {
+            continue;
+        };
+        let file_name = item.file_name();
+        let file_path = Path::new(&file_name);
+        let accepted = ctx.filter.accepts(file_path, kind);
+        let is_subdir = kind.is_dir()
+            && !kind.is_symlink()
+            && !(ctx.filter == FileFilter::MacBundles && accepted);
+        if !accepted && !is_subdir {
+            continue;
+        }
+        let subdir_path = is_subdir.then(|| dir.join(&file_name));
+        #[cfg(windows)]
+        let dir_metadata = if is_subdir {
+            item.metadata().ok()
+        } else {
+            None
+        };
+        #[cfg(not(windows))]
+        let mut dir_metadata: Option<fs::Metadata> = None;
+
+        if accepted {
+            let name = file_name.to_string_lossy();
+            let rank = if ctx.filter != FileFilter::All
+                && file_path
+                    .file_stem()
+                    .is_some_and(|stem| ctx.query.exact_stem(&stem.to_string_lossy()))
+            {
+                Some(MatchKind::Exact)
+            } else {
+                ctx.query.classify(name.as_ref())
+            };
+            if let Some(rank) = rank {
+                let entry_path = subdir_path.clone().unwrap_or_else(|| dir.join(&file_name));
+                let admit = rank != MatchKind::Exact
+                    || ctx
+                        .previews
+                        .is_none_or(|p| PreviewPaths::admit_walk(p, &entry_path));
+                if admit {
+                    let hit_metadata = if cfg!(windows) && is_subdir {
+                        dir_metadata.clone()
+                    } else {
+                        let m = item.metadata().ok();
+                        #[cfg(not(windows))]
+                        if is_subdir {
+                            dir_metadata = m.clone();
+                        }
+                        m
+                    };
+                    let entry = Entry {
+                        path: entry_path,
+                        name: name.into_owned(),
+                        size: hit_metadata.as_ref().map(|m| m.len()),
+                        modified: hit_metadata.and_then(|m| m.modified().ok()),
+                        is_dir: kind.is_dir(),
+                    };
+                    if matches!(
+                        send_hit(ctx.tx, (rank, entry), ctx.paused, ctx.cancel, ctx.work),
+                        SendStatus::Aborted
+                    ) {
+                        return (pending_subdirs, true);
+                    }
+                }
+            }
+        }
+        if let Some(path) = subdir_path {
+            pending_subdirs.push((path, canonical_dir.join(&file_name), dir_metadata));
+        }
+    }
+    (pending_subdirs, false)
+}
+
+fn enqueue_subdirs(
+    state: &mut Work,
+    pending_subdirs: Vec<(PathBuf, PathBuf, Option<fs::Metadata>)>,
+) -> usize {
+    let mut added = 0_usize;
+    for (path, canonical, metadata) in pending_subdirs {
+        if !state.visited.contains(&canonical) {
+            state.visited.insert(canonical.clone());
+            state
+                .queue
+                .push(QueuedDir::new(path, canonical, metadata.as_ref()));
+            added += 1;
+        }
+    }
+    added
 }
 // Pause only at cancellation-safe points, without holding the directory queue lock.
 fn wait_while_paused(paused: &AtomicBool, cancel: &AtomicBool, work: &(Mutex<Work>, Condvar)) {
@@ -332,21 +505,20 @@ impl Search {
         let (tx, receiver) = mpsc::sync_channel(512);
         let cancel = Arc::new(AtomicBool::new(false));
         let mut visited = HashSet::new();
-        let roots: Vec<PathBuf> = roots
-            .into_iter()
-            .filter(|p| {
-                !startup_cancel.load(Ordering::Relaxed)
-                    && fs::canonicalize(p)
-                        .ok()
-                        .is_some_and(|canonical| visited.insert(canonical))
-            })
-            .collect();
-        let queue: BinaryHeap<Priority> = roots
-            .iter()
-            .take_while(|_| !startup_cancel.load(Ordering::Relaxed))
-            .cloned()
-            .map(priority)
-            .collect();
+        let mut queue = BinaryHeap::new();
+        for path in roots {
+            if startup_cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let Ok(canonical) = fs::canonicalize(&path) else {
+                continue;
+            };
+            if !visited.contains(&canonical) {
+                visited.insert(canonical.clone());
+                let metadata = fs::metadata(&path).ok();
+                queue.push(QueuedDir::new(path, canonical, metadata.as_ref()));
+            }
+        }
         let outstanding = queue.len();
         let work = Arc::new((
             Mutex::new(Work {
@@ -368,98 +540,49 @@ impl Search {
                 (tx.clone(), cancel.clone(), work.clone(), query.clone());
             let paused = paused.clone();
             let previews = previews.clone();
-            workers.push(thread::spawn(move || loop {
-                let dir = {
+            workers.push(thread::spawn(move || {
+                let ctx = ScanContext {
+                    query: &query,
+                    filter,
+                    previews: previews.as_ref(),
+                    tx: &tx,
+                    paused: &paused,
+                    cancel: &cancel,
+                    work: &work,
+                };
+                loop {
+                    let (dir, canonical_dir) = {
+                        let (lock, cv) = &*work;
+                        let mut state = lock.lock().unwrap();
+                        loop {
+                            if cancel.load(Ordering::Relaxed) || state.outstanding == 0 {
+                                return;
+                            }
+                            if !paused.load(Ordering::Relaxed) {
+                                if let Some(queued) = state.queue.pop() {
+                                    break queued.into_paths();
+                                }
+                            }
+                            state = cv.wait(state).unwrap();
+                        }
+                    };
+                    let (pending_subdirs, aborted) = scan_directory(&dir, &canonical_dir, &ctx);
                     let (lock, cv) = &*work;
                     let mut state = lock.lock().unwrap();
-                    loop {
-                        if cancel.load(Ordering::Relaxed) || state.outstanding == 0 {
-                            return;
-                        }
-                        if !paused.load(Ordering::Relaxed) {
-                            if let Some(Reverse((_, _, _, _, _, dir))) = state.queue.pop() {
-                                break dir;
-                            }
-                        }
-                        state = cv.wait(state).unwrap();
+                    let added = if !aborted && !cancel.load(Ordering::Relaxed) {
+                        enqueue_subdirs(&mut state, pending_subdirs)
+                    } else {
+                        0
+                    };
+                    state.outstanding = state.outstanding + added - 1;
+                    if state.outstanding == 0 || added > 1 {
+                        cv.notify_all();
+                    } else if added == 1 {
+                        cv.notify_one();
                     }
-                };
-                if let Ok(entries) = fs::read_dir(dir) {
-                    for item in entries.flatten() {
-                        wait_while_paused(&paused, &cancel, &work);
-                        if cancel.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let path = item.path();
-                        let Ok(kind) = item.file_type() else { continue };
-                        let accepted = filter.accepts(&path, kind);
-                        if kind.is_dir()
-                            && !kind.is_symlink()
-                            && !(filter == FileFilter::MacBundles && accepted)
-                        {
-                            let canonical =
-                                fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                            let ranked = priority(path.clone());
-                            let (lock, cv) = &*work;
-                            let mut state = lock.lock().unwrap();
-                            if state.visited.insert(canonical) {
-                                state.queue.push(ranked);
-                                state.outstanding += 1;
-                                cv.notify_one();
-                            }
-                        }
-                        if !accepted {
-                            continue;
-                        }
-                        let name = item.file_name().to_string_lossy().into_owned();
-                        let rank = if filter != FileFilter::All
-                            && path
-                                .file_stem()
-                                .is_some_and(|stem| query.exact_stem(&stem.to_string_lossy()))
-                        {
-                            Some(MatchKind::Exact)
-                        } else {
-                            query.classify(&name)
-                        };
-                        if let Some(rank) = rank {
-                            if rank == MatchKind::Exact {
-                                if let Some(previews) = &previews {
-                                    if !PreviewPaths::admit_walk(previews, &path) {
-                                        continue;
-                                    }
-                                }
-                            }
-                            let metadata = item.metadata().ok();
-                            let entry = Entry {
-                                path,
-                                name,
-                                size: metadata.as_ref().map(|m| m.len()),
-                                modified: metadata.and_then(|m| m.modified().ok()),
-                                is_dir: kind.is_dir(),
-                            };
-                            let mut hit = (rank, entry);
-                            loop {
-                                wait_while_paused(&paused, &cancel, &work);
-                                if cancel.load(Ordering::Relaxed) {
-                                    return;
-                                }
-                                match tx.try_send(hit) {
-                                    Ok(()) => break,
-                                    Err(mpsc::TrySendError::Full(returned)) => {
-                                        hit = returned;
-                                        thread::sleep(std::time::Duration::from_millis(5));
-                                    }
-                                    Err(mpsc::TrySendError::Disconnected(_)) => return,
-                                }
-                            }
-                        }
+                    if aborted {
+                        return;
                     }
-                }
-                let (lock, cv) = &*work;
-                let mut state = lock.lock().unwrap();
-                state.outstanding -= 1;
-                if state.outstanding == 0 {
-                    cv.notify_all();
                 }
             }));
         }
@@ -595,13 +718,38 @@ mod tests {
 
     #[test]
     fn priorities_favor_dictionary_and_visible_directories() {
-        let dictionary = priority(PathBuf::from("/home/user/music"));
-        let nondictionary = priority(PathBuf::from("/home/user/zzzzqxyz"));
+        let dictionary = priority(PathBuf::from("/home/user/music"), None);
+        let nondictionary = priority(PathBuf::from("/home/user/zzzzqxyz"), None);
         assert!(dictionary > nondictionary);
-        let visible = priority(PathBuf::from("/home/user/zzzzqxyz"));
-        let hidden = priority(PathBuf::from("/home/user/.zzzzqxyz"));
+        let visible = priority(PathBuf::from("/home/user/zzzzqxyz"), None);
+        let hidden = priority(PathBuf::from("/home/user/.zzzzqxyz"), None);
         assert!(visible > hidden);
     }
+    fn stop_and_wait(search: &Search, context: &str) {
+        search.stop();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !search.done() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(search.done(), "cancelled search did not stop ({context})");
+    }
+
+    fn collect_entries(search: &Search) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        loop {
+            match search
+                .receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+            {
+                Ok((_, entry)) => entries.push(entry),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return entries,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("search did not complete within five seconds")
+                }
+            }
+        }
+    }
+
     #[test]
     fn cancellation_completes_even_when_results_are_not_consumed() {
         let directory = private_temp_dir();
@@ -615,15 +763,7 @@ mod tests {
                 search.set_paused(true);
             }
             std::thread::sleep(std::time::Duration::from_millis(300));
-            search.stop();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while !search.done() && std::time::Instant::now() < deadline {
-                std::thread::yield_now();
-            }
-            assert!(
-                search.done(),
-                "cancelled search did not stop (paused={paused})"
-            );
+            stop_and_wait(&search, &format!("paused={paused}"));
         }
     }
     #[test]
@@ -636,20 +776,73 @@ mod tests {
             "needle".into(),
             vec![root.to_path_buf(), root.join("needle-folder")],
         );
-        let mut names = Vec::new();
-        loop {
-            match search
-                .receiver
-                .recv_timeout(std::time::Duration::from_secs(5))
-            {
-                Ok((_, e)) => names.push(e.name),
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    panic!("search did not complete within five seconds")
-                }
-            }
-        }
+        let names: Vec<String> = collect_entries(&search)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
         assert!(names.contains(&"needle-file.txt".to_string()));
         assert!(names.contains(&"needle-folder".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlapping_symlinked_and_nested_roots_deduplicate_and_preserve_prefix() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        let real = root.join("real");
+        let nested = real.join("nested");
+        let deep = nested.join("deep");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(real.join("top-target.txt"), "x").unwrap();
+        fs::write(nested.join("child-target.txt"), "x").unwrap();
+        fs::write(deep.join("deep-target.txt"), "x").unwrap();
+
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&nested, &alias).unwrap();
+
+        let search = Search::start("target".into(), vec![alias.clone(), real.clone()]);
+        let hits = collect_entries(&search);
+        assert_eq!(search.pending(), 0);
+        let mut paths: Vec<PathBuf> = hits.into_iter().map(|entry| entry.path).collect();
+        paths.sort();
+        let mut expected = vec![
+            alias.join("child-target.txt"),
+            alias.join("deep/deep-target.txt"),
+            real.join("top-target.txt"),
+        ];
+        expected.sort();
+        assert_eq!(paths, expected);
+    }
+
+    #[test]
+    fn pause_and_cancel_with_many_subdirs_and_full_channel_never_leaks_pending() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        for n in 0..650 {
+            fs::write(root.join(format!("match-file-{n}.txt")), "x").unwrap();
+        }
+        for i in 0..64 {
+            let sub = root.join(format!("sub-{i}"));
+            fs::create_dir(&sub).unwrap();
+            fs::write(sub.join("match-inner.txt"), "x").unwrap();
+        }
+        for pause_immediately in [false, true] {
+            let search = Search::start("match".into(), vec![root.to_path_buf()]);
+            if pause_immediately {
+                search.set_paused(true);
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                search.set_paused(true);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            stop_and_wait(&search, &format!("pause_immediately={pause_immediately}"));
+            let state = search.work.0.lock().unwrap();
+            assert_eq!(state.outstanding, state.queue.len());
+        }
+
+        let search = Search::start("match".into(), vec![root.to_path_buf()]);
+        let count = collect_entries(&search).len();
+        assert_eq!(count, 650 + 64);
+        assert_eq!(search.pending(), 0);
     }
 }
