@@ -39,17 +39,6 @@ pub fn default_roots_with_cancel(cancel: &AtomicBool) -> Vec<PathBuf> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    let env_vars: Vec<(String, String)> = std::env::vars_os()
-        .filter_map(|(key, value)| {
-            let key = key.into_string().ok()?;
-            let value = value.into_string().ok()?;
-            (!value.is_empty()).then_some((key, value))
-        })
-        .collect();
-    let var_refs: Vec<(&str, &str)> = env_vars
-        .iter()
-        .map(|(key, value)| (key.as_str(), value.as_str()))
-        .collect();
     let mut roots = Vec::new();
     for line in config
         .lines()
@@ -59,7 +48,7 @@ pub fn default_roots_with_cancel(cancel: &AtomicBool) -> Vec<PathBuf> {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let Some(expanded) = expand_root_line(line, &home, &var_refs) else {
+        let Some(expanded) = expand_root_line(line, &home, |key| std::env::var(key).ok()) else {
             continue;
         };
         let candidates: Vec<PathBuf> = if let Some(suffix) = expanded.strip_prefix("*:") {
@@ -130,10 +119,20 @@ pub fn default_roots_with_cancel(cancel: &AtomicBool) -> Vec<PathBuf> {
     roots
 }
 
-/// Expands leading `~` and `%VAR%` placeholders, returning `None` if a `%VAR%` is unset.
-fn expand_root_line(line: &str, home: &Path, vars: &[(&str, &str)]) -> Option<String> {
+/// Expands leading `~` (`~`, `~/`, or `~\`) and `%NAME%` placeholders (`[A-Za-z_][A-Za-z0-9_]*`).
+///
+/// Any syntactically valid `%NAME%` identifier that is unset or empty causes `expand_root_line`
+/// to return `None` so callers skip the line rather than probing a literal `%NAME%` directory.
+fn expand_root_line(
+    line: &str,
+    home: &Path,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
     let mut out = String::with_capacity(line.len());
-    let rest = if let Some(after_tilde) = line.strip_prefix('~') {
+    let rest = if let Some(after_tilde) = line
+        .strip_prefix('~')
+        .filter(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+    {
         out.push_str(&home.to_string_lossy());
         after_tilde
     } else {
@@ -148,14 +147,8 @@ fn expand_root_line(line: &str, home: &Path, vars: &[(&str, &str)]) -> Option<St
             let end = after_open + rel_end;
             let key = &rest[after_open..end];
             if is_env_placeholder(key) {
-                let (_, value) = vars.iter().find(|(name, _)| {
-                    if cfg!(windows) {
-                        name.eq_ignore_ascii_case(key)
-                    } else {
-                        *name == key
-                    }
-                })?;
-                out.push_str(value);
+                let value = lookup(key).filter(|v| !v.is_empty())?;
+                out.push_str(&value);
                 cursor = end + 1;
                 continue;
             }
@@ -168,7 +161,12 @@ fn expand_root_line(line: &str, home: &Path, vars: &[(&str, &str)]) -> Option<St
 }
 
 fn is_env_placeholder(key: &str) -> bool {
-    !key.is_empty() && !key.contains(['/', '\\']) && !key.chars().any(char::is_whitespace)
+    let mut bytes = key.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 #[cfg(target_os = "linux")]
@@ -702,47 +700,103 @@ mod tests {
     #[test]
     fn expand_root_line_handles_tilde_env_vars_and_literal_percents() {
         let home = Path::new("/home/alice");
-        let vars = [("USER", "alice"), ("USERPROFILE", r"C:\Users\alice")];
+        let lookup = |key: &str| -> Option<String> {
+            match key {
+                "USER" => Some("alice".into()),
+                "ORG" => Some("acme".into()),
+                "USERPROFILE" => Some(r"C:\Users\alice".into()),
+                "EMPTY" => Some(String::new()),
+                "RECURSIVE" => Some("%OTHER%".into()),
+                "OTHER" => Some("expanded".into()),
+                _ => None,
+            }
+        };
 
-        assert_eq!(
-            expand_root_line("~", home, &vars).as_deref(),
-            Some("/home/alice")
-        );
-        assert_eq!(
-            expand_root_line("~/Desktop", home, &vars).as_deref(),
-            Some("/home/alice/Desktop")
-        );
-        assert_eq!(
-            expand_root_line("/run/media/%USER%/*", home, &vars).as_deref(),
-            Some("/run/media/alice/*")
-        );
-        assert_eq!(
-            expand_root_line(r"%USERPROFILE%\Desktop", home, &vars).as_deref(),
-            Some(r"C:\Users\alice\Desktop")
-        );
-        assert_eq!(
-            expand_root_line("~/100%done", home, &vars).as_deref(),
-            Some("/home/alice/100%done")
-        );
-        assert_eq!(
-            expand_root_line("~/50%off/100%done", home, &vars).as_deref(),
-            Some("/home/alice/50%off/100%done")
-        );
-        assert_eq!(expand_root_line("/run/media/%USER%/*", home, &[]), None);
-        assert_eq!(expand_root_line("%APPDATA%", home, &vars), None);
+        for (input, expected) in [
+            ("~", Some("/home/alice")),
+            ("~/Desktop", Some("/home/alice/Desktop")),
+            (r"~\Desktop", Some(r"/home/alice\Desktop")),
+            ("~bob/Documents", Some("~bob/Documents")),
+            ("/run/media/%USER%/*", Some("/run/media/alice/*")),
+            (
+                "/run/media/%USER%/My Drive",
+                Some("/run/media/alice/My Drive"),
+            ),
+            (r"%USERPROFILE%\Desktop", Some(r"C:\Users\alice\Desktop")),
+            (
+                r"%USERPROFILE%\Saved Games",
+                Some(r"C:\Users\alice\Saved Games"),
+            ),
+            ("/mnt/%ORG%/%USER%/data", Some("/mnt/acme/alice/data")),
+            ("/mnt/%ORG%/%MISSING%/data", None),
+            ("/mnt/%MISSING%/%USER%/data", None),
+            ("/run/media/%EMPTY%/*", None),
+            ("%APPDATA%", None),
+            ("~/100%done", Some("/home/alice/100%done")),
+            ("~/50%off/100%done", Some("/home/alice/50%off/100%done")),
+            ("~/50%off-100%done", Some("/home/alice/50%off-100%done")),
+            (
+                "~/save%20file%20name",
+                Some("/home/alice/save%20file%20name"),
+            ),
+            ("~/100%-%USER%", Some("/home/alice/100%-alice")),
+            ("~/a%50%b", Some("/home/alice/a%50%b")),
+            ("~/a%b=c%d", Some("/home/alice/a%b=c%d")),
+            ("~/a%%b", Some("/home/alice/a%%b")),
+            ("~/a%b%c", None),
+            ("/tmp/%RECURSIVE%", Some("/tmp/%OTHER%")),
+        ] {
+            assert_eq!(
+                expand_root_line(input, home, lookup).as_deref(),
+                expected,
+                "input: {input}"
+            );
+        }
     }
 
     #[test]
-    fn linux_roots_include_removable_mount_locations() {
-        let roots: Vec<&str> = include_str!("../../../src/assets/roots_linux.txt")
-            .lines()
-            .map(str::trim)
-            .collect();
+    fn platform_roots_expand_with_standard_env_vars() {
+        let home = Path::new("/home/alice");
+        let lookup = |key: &str| -> Option<String> {
+            match key {
+                "USER" => Some("alice".into()),
+                "USERPROFILE" => Some(r"C:\Users\alice".into()),
+                "APPDATA" => Some(r"C:\Users\alice\AppData\Roaming".into()),
+                "LOCALAPPDATA" => Some(r"C:\Users\alice\AppData\Local".into()),
+                _ => None,
+            }
+        };
+
+        let linux_config = include_str!("../../../src/assets/roots_linux.txt");
+        let linux_roots: Vec<&str> = linux_config.lines().map(str::trim).collect();
         for expected in ["/run/media/%USER%/*", "/media/%USER%/*", "/mnt/*"] {
             assert!(
-                roots.contains(&expected),
+                linux_roots.contains(&expected),
                 "roots_linux.txt missing {expected}"
             );
+        }
+
+        for (name, config) in [
+            ("roots_linux.txt", linux_config),
+            (
+                "roots_mac.txt",
+                include_str!("../../../src/assets/roots_mac.txt"),
+            ),
+            (
+                "roots_windows.txt",
+                include_str!("../../../src/assets/roots_windows.txt"),
+            ),
+        ] {
+            for line in config
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            {
+                assert!(
+                    expand_root_line(line, home, lookup).is_some(),
+                    "{name} failed to expand line: {line}"
+                );
+            }
         }
     }
 }
