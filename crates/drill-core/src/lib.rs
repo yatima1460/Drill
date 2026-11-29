@@ -204,14 +204,11 @@ impl FileFilter {
     }
 }
 
-fn dir_metadata(path: &Path) -> (bool, u64) {
-    let metadata = fs::metadata(path).ok();
+fn dir_metadata(metadata: Option<&fs::Metadata>) -> (bool, u64) {
     #[cfg(windows)]
     let system_attribute = {
         use std::os::windows::fs::MetadataExt;
-        metadata
-            .as_ref()
-            .is_some_and(|m| m.file_attributes() & 0x6 != 0)
+        metadata.is_some_and(|m| m.file_attributes() & 0x6 != 0)
     };
     #[cfg(not(windows))]
     let system_attribute = false;
@@ -264,9 +261,21 @@ impl PreviewPaths {
     }
 }
 
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct QueuedDir {
+    rank: Priority,
+    canonical: PathBuf,
+}
+
+impl QueuedDir {
+    fn new(rank: Priority, canonical: PathBuf) -> Self {
+        Self { rank, canonical }
+    }
+}
+
 struct Work {
-    local_queue: BinaryHeap<Priority>,
-    external_queue: BinaryHeap<Priority>,
+    local_queue: BinaryHeap<QueuedDir>,
+    external_queue: BinaryHeap<QueuedDir>,
     outstanding: usize,
     external_active: usize,
     max_external: usize,
@@ -277,8 +286,8 @@ struct Work {
 
 impl Work {
     fn new(
-        local_queue: BinaryHeap<Priority>,
-        external_queue: BinaryHeap<Priority>,
+        local_queue: BinaryHeap<QueuedDir>,
+        external_queue: BinaryHeap<QueuedDir>,
         visited: HashSet<PathBuf>,
         worker_count: usize,
     ) -> Self {
@@ -296,35 +305,37 @@ impl Work {
         }
     }
 
-    fn try_pop(&mut self) -> Option<(priority::SubtreeTier, PathBuf, bool)> {
-        if let Some(std::cmp::Reverse((tier, _, _, _, dir))) = self.local_queue.pop() {
-            return Some((tier, dir, false));
+    fn try_pop(&mut self) -> Option<(QueuedDir, bool)> {
+        if let Some(dir) = self.local_queue.pop() {
+            return Some((dir, false));
         }
         if self.external_active < self.max_external {
-            if let Some(std::cmp::Reverse((tier, _, _, _, dir))) = self.external_queue.pop() {
+            if let Some(dir) = self.external_queue.pop() {
                 self.external_active += 1;
                 #[cfg(test)]
                 {
                     self.peak_external_active = self.peak_external_active.max(self.external_active);
                 }
-                return Some((tier, dir, true));
+                return Some((dir, true));
             }
         }
         None
     }
 
-    fn push_dir(&mut self, canonical: PathBuf, ranked: Priority, is_external: bool, cv: &Condvar) {
-        if self.visited.insert(canonical) {
-            if is_external {
-                self.external_queue.push(ranked);
-            } else {
-                self.local_queue.push(ranked);
-            }
-            self.outstanding += 1;
-            if !is_external || self.external_active < self.max_external {
-                cv.notify_one();
-            }
+    fn push_dir(&mut self, dir: QueuedDir, is_external: bool, cv: &Condvar) -> bool {
+        if !self.visited.insert(dir.canonical.clone()) {
+            return false;
         }
+        if is_external {
+            self.external_queue.push(dir);
+        } else {
+            self.local_queue.push(dir);
+        }
+        self.outstanding += 1;
+        if !is_external || self.external_active < self.max_external {
+            cv.notify_one();
+        }
+        true
     }
 
     fn finish_dir(&mut self, is_external: bool, cv: &Condvar) {
@@ -340,6 +351,7 @@ impl Work {
         }
     }
 }
+
 // Pause only at cancellation-safe points, without holding the directory queue lock.
 fn wait_while_paused(paused: &AtomicBool, cancel: &AtomicBool, work: &(Mutex<Work>, Condvar)) {
     if paused.load(Ordering::Relaxed) {
@@ -351,6 +363,172 @@ fn wait_while_paused(paused: &AtomicBool, cancel: &AtomicBool, work: &(Mutex<Wor
                 })
                 .unwrap(),
         );
+    }
+}
+
+const DIRECTORY_BATCH_SIZE: usize = 32;
+
+enum ScanError {
+    Cancelled,
+    Disconnected,
+}
+
+struct ScanContext<'a> {
+    query: &'a SearchQuery,
+    filter: FileFilter,
+    previews: Option<&'a Mutex<PreviewPaths>>,
+    tx: &'a mpsc::SyncSender<(MatchKind, Entry)>,
+    paused: &'a AtomicBool,
+    cancel: &'a AtomicBool,
+    work: &'a (Mutex<Work>, Condvar),
+    priority_context: &'a priority::PriorityContext,
+    is_external_mount: fn(&Path) -> bool,
+}
+
+impl ScanContext<'_> {
+    fn publish_dirs(&self, pending: &mut Vec<(QueuedDir, bool)>) -> bool {
+        if pending.is_empty() {
+            return false;
+        }
+        let (lock, cv) = self.work;
+        let mut state = lock.lock().unwrap();
+        if self.cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut published = false;
+        for (dir, is_external) in pending.drain(..) {
+            published |= state.push_dir(dir, is_external, cv);
+        }
+        published
+    }
+
+    fn send_hit(
+        &self,
+        mut hit: (MatchKind, Entry),
+        pending: &mut Vec<(QueuedDir, bool)>,
+    ) -> Result<(), ScanError> {
+        loop {
+            wait_while_paused(self.paused, self.cancel, self.work);
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(ScanError::Cancelled);
+            }
+            match self.tx.try_send(hit) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::TrySendError::Full(returned)) => {
+                    self.publish_dirs(pending);
+                    hit = returned;
+                    thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => return Err(ScanError::Disconnected),
+            }
+        }
+    }
+
+    fn scan_directory(&self, queued: QueuedDir, is_external: bool) -> Result<(), ScanError> {
+        let std::cmp::Reverse((parent_tier, _, _, _, dir)) = queued.rank;
+        #[cfg(windows)]
+        let entries = fs::read_dir(&dir);
+        #[cfg(not(windows))]
+        // Keep canonical keys tied to the directory being scanned if an explicit root
+        // symlink is retargeted. A shorter display path can still work if this path
+        // exceeds the operating system's pathname limit.
+        let entries = fs::read_dir(&queued.canonical).or_else(|error| {
+            if queued.canonical == dir || self.cancel.load(Ordering::Relaxed) {
+                Err(error)
+            } else {
+                fs::read_dir(&dir)
+            }
+        });
+        let Ok(entries) = entries else {
+            return Ok(());
+        };
+        let match_path = self.query.matches_path();
+        let mut pending = Vec::new();
+        let mut published_child = false;
+        for (index, item) in entries.enumerate() {
+            wait_while_paused(self.paused, self.cancel, self.work);
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(ScanError::Cancelled);
+            }
+            // Count all entries, so sparse child directories still reach waiting workers.
+            if index % DIRECTORY_BATCH_SIZE == 0 {
+                self.publish_dirs(&mut pending);
+            }
+            let Ok(item) = item else { continue };
+            let Ok(kind) = item.file_type() else { continue };
+            let file_name = item.file_name();
+            let relative_path = Path::new(&file_name);
+            let accepted = self.filter.accepts(relative_path, kind);
+            let is_subdir = kind.is_dir()
+                && !kind.is_symlink()
+                && !(self.filter == FileFilter::MacBundles && accepted);
+            if !accepted && !is_subdir {
+                continue;
+            }
+
+            let name = file_name.to_string_lossy();
+            let dir_info = is_subdir.then(|| item.metadata().ok()).flatten();
+            let mut path = if is_subdir {
+                let path = dir.join(&file_name);
+                // Keep Windows' filesystem-resolved path and spelling for aliases and mount detection.
+                #[cfg(windows)]
+                let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                #[cfg(not(windows))]
+                let canonical = queued.canonical.join(&file_name);
+                let child_external = is_external || (self.is_external_mount)(&canonical);
+                let (system_attribute, modified) = dir_metadata(dir_info.as_ref());
+                let tier =
+                    self.priority_context
+                        .child_tier(parent_tier, &path, &name, system_attribute);
+                let rank = priority::rank_dir(path.clone(), tier, modified);
+                pending.push((QueuedDir::new(rank, canonical), child_external));
+                if !published_child {
+                    published_child = self.publish_dirs(&mut pending);
+                }
+                Some(path)
+            } else {
+                None
+            };
+            if !accepted {
+                continue;
+            }
+            let rank = if self.filter != FileFilter::All
+                && relative_path
+                    .file_stem()
+                    .is_some_and(|stem| self.query.exact_stem(&stem.to_string_lossy()))
+            {
+                Some(MatchKind::Exact)
+            } else if match_path {
+                let full_path = path.get_or_insert_with(|| dir.join(&file_name));
+                self.query.classify_path(&full_path.to_string_lossy())
+            } else {
+                self.query.classify(&name)
+            };
+            let Some(rank) = rank else { continue };
+            let path = path.unwrap_or_else(|| dir.join(&file_name));
+            if rank == MatchKind::Exact
+                && self
+                    .previews
+                    .is_some_and(|p| !PreviewPaths::admit_walk(p, &path))
+            {
+                continue;
+            }
+            let metadata = if is_subdir {
+                dir_info
+            } else {
+                item.metadata().ok()
+            };
+            let entry = Entry {
+                path,
+                name: name.into_owned(),
+                size: metadata.as_ref().map(|m| m.len()),
+                modified: metadata.and_then(|m| m.modified().ok()),
+                is_dir: kind.is_dir(),
+            };
+            self.send_hit((rank, entry), &mut pending)?;
+        }
+        self.publish_dirs(&mut pending);
+        Ok(())
     }
 }
 
@@ -467,13 +645,13 @@ impl Search {
             if startup_cancel.load(Ordering::Relaxed) {
                 break;
             }
-            let (system_attribute, modified) = dir_metadata(&path);
+            let (system_attribute, modified) = dir_metadata(fs::metadata(&path).ok().as_ref());
             let tier = priority_context.root_tier(&path, system_attribute);
-            let ranked = priority::rank_dir(path, tier, modified);
+            let queued = QueuedDir::new(priority::rank_dir(path, tier, modified), canonical);
             if is_external {
-                external_queue.push(ranked);
+                external_queue.push(queued);
             } else {
-                local_queue.push(ranked);
+                local_queue.push(queued);
             }
         }
         let count = worker_count.max(1);
@@ -490,125 +668,45 @@ impl Search {
             let paused = paused.clone();
             let previews = previews.clone();
             let priority_context = priority_context.clone();
-            workers.push(thread::spawn(move || loop {
-                let (parent_tier, dir, is_external) = {
-                    let (lock, cv) = &*work;
-                    let mut state = lock.lock().unwrap();
-                    loop {
-                        if cancel.load(Ordering::Relaxed) || state.outstanding == 0 {
-                            return;
-                        }
-                        if !paused.load(Ordering::Relaxed) {
-                            if let Some(next) = state.try_pop() {
-                                break next;
-                            }
-                        }
-                        state = cv.wait(state).unwrap();
-                    }
+            workers.push(thread::spawn(move || {
+                let ctx = ScanContext {
+                    query: &query,
+                    filter,
+                    previews: previews.as_deref(),
+                    tx: &tx,
+                    paused: &paused,
+                    cancel: &cancel,
+                    work: &work,
+                    priority_context: &priority_context,
+                    is_external_mount,
                 };
-                let mut stop_worker = false;
-                let mut disconnected = false;
-                if let Ok(entries) = fs::read_dir(dir) {
-                    'entries: for item in entries.flatten() {
-                        wait_while_paused(&paused, &cancel, &work);
-                        if cancel.load(Ordering::Relaxed) {
-                            stop_worker = true;
-                            break 'entries;
-                        }
-                        let path = item.path();
-                        let Ok(kind) = item.file_type() else { continue };
-                        let accepted = filter.accepts(&path, kind);
-                        let mut file_name = None;
-                        if kind.is_dir()
-                            && !kind.is_symlink()
-                            && !(filter == FileFilter::MacBundles && accepted)
-                        {
-                            let canonical =
-                                fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                            let child_external = is_external || is_external_mount(&canonical);
-                            let name = item.file_name().to_string_lossy().into_owned();
-                            let (system_attribute, modified) = dir_metadata(&path);
-                            let tier = priority_context.child_tier(
-                                parent_tier,
-                                &path,
-                                &name,
-                                system_attribute,
-                            );
-                            let ranked = priority::rank_dir(path.clone(), tier, modified);
-                            if accepted {
-                                file_name = Some(name);
+                loop {
+                    let (dir, is_external) = {
+                        let (lock, cv) = &*work;
+                        let mut state = lock.lock().unwrap();
+                        loop {
+                            if cancel.load(Ordering::Relaxed) || state.outstanding == 0 {
+                                return;
                             }
-                            let (lock, cv) = &*work;
-                            lock.lock()
-                                .unwrap()
-                                .push_dir(canonical, ranked, child_external, cv);
-                        }
-                        if !accepted {
-                            continue;
-                        }
-                        let name = file_name
-                            .unwrap_or_else(|| item.file_name().to_string_lossy().into_owned());
-                        let rank = if filter != FileFilter::All
-                            && path
-                                .file_stem()
-                                .is_some_and(|stem| query.exact_stem(&stem.to_string_lossy()))
-                        {
-                            Some(MatchKind::Exact)
-                        } else if query.matches_path() {
-                            query.classify_path(&path.to_string_lossy())
-                        } else {
-                            query.classify(&name)
-                        };
-                        if let Some(rank) = rank {
-                            if rank == MatchKind::Exact {
-                                if let Some(previews) = &previews {
-                                    if !PreviewPaths::admit_walk(previews, &path) {
-                                        continue;
-                                    }
+                            if !paused.load(Ordering::Relaxed) {
+                                if let Some(next) = state.try_pop() {
+                                    break next;
                                 }
                             }
-                            let metadata = item.metadata().ok();
-                            let entry = Entry {
-                                path,
-                                name,
-                                size: metadata.as_ref().map(|m| m.len()),
-                                modified: metadata.and_then(|m| m.modified().ok()),
-                                is_dir: kind.is_dir(),
-                            };
-                            let mut hit = (rank, entry);
-                            loop {
-                                wait_while_paused(&paused, &cancel, &work);
-                                if cancel.load(Ordering::Relaxed) {
-                                    stop_worker = true;
-                                    break 'entries;
-                                }
-                                match tx.try_send(hit) {
-                                    Ok(()) => break,
-                                    Err(mpsc::TrySendError::Full(returned)) => {
-                                        hit = returned;
-                                        thread::sleep(std::time::Duration::from_millis(5));
-                                    }
-                                    Err(mpsc::TrySendError::Disconnected(_)) => {
-                                        disconnected = true;
-                                        stop_worker = true;
-                                        break 'entries;
-                                    }
-                                }
-                            }
+                            state = cv.wait(state).unwrap();
                         }
-                    }
-                }
-                {
+                    };
+                    let status = ctx.scan_directory(dir, is_external);
                     let (lock, cv) = &*work;
                     let mut state = lock.lock().unwrap();
-                    if disconnected {
+                    if matches!(status, Err(ScanError::Disconnected)) {
                         cancel.store(true, Ordering::Relaxed);
                         cv.notify_all();
                     }
                     state.finish_dir(is_external, cv);
-                }
-                if stop_worker {
-                    return;
+                    if status.is_err() {
+                        return;
+                    }
                 }
             }));
         }
@@ -744,20 +842,27 @@ mod tests {
         assert!(defaults.contains(&PathBuf::from("/home/example/.local/share/applications")));
     }
 
-    fn collect_names(search: &Search) -> Vec<String> {
-        let mut names = Vec::new();
+    fn collect_entries(search: &Search) -> Vec<Entry> {
+        let mut entries = Vec::new();
         loop {
             match search
                 .receiver
                 .recv_timeout(std::time::Duration::from_secs(5))
             {
-                Ok((_, entry)) => names.push(entry.name),
-                Err(mpsc::RecvTimeoutError::Disconnected) => return names,
+                Ok((_, entry)) => entries.push(entry),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return entries,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     panic!("search did not complete within five seconds")
                 }
             }
         }
+    }
+
+    fn collect_names(search: &Search) -> Vec<String> {
+        collect_entries(search)
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect()
     }
 
     #[test]
@@ -896,8 +1001,17 @@ mod tests {
         let worker_count = thread::available_parallelism()
             .map_or(4, |v| v.get())
             .clamp(1, 16);
+        start_fixture_search(root, "match", worker_count, path_has_external_marker)
+    }
+
+    fn start_fixture_search(
+        root: &Path,
+        query: &str,
+        worker_count: usize,
+        is_external_mount: fn(&Path) -> bool,
+    ) -> Search {
         Search::start_with_config(
-            SearchQuery::parse("match"),
+            SearchQuery::parse(query),
             vec![root.to_path_buf()],
             Arc::new(AtomicBool::new(false)),
             FileFilter::All,
@@ -905,7 +1019,7 @@ mod tests {
             SearchConfig {
                 priority_context: Arc::new(priority::PriorityContext::from_env()),
                 worker_count,
-                is_external_mount: path_has_external_marker,
+                is_external_mount,
             },
         )
     }
@@ -940,6 +1054,151 @@ mod tests {
         ));
         assert!(names.contains(&"needle-file.txt".to_string()));
         assert!(names.contains(&"needle-folder".to_string()));
+    }
+
+    fn nested_target_tree(root: &Path) -> (PathBuf, PathBuf) {
+        let parent = root.join("parent");
+        let nested = parent.join("nested");
+        fs::create_dir_all(nested.join("deeper")).unwrap();
+        for file in [
+            "top-target.txt",
+            "nested/child-target.txt",
+            "nested/deeper/deep-target.txt",
+        ] {
+            fs::write(parent.join(file), "x").unwrap();
+        }
+        (parent, nested)
+    }
+
+    fn assert_deduped_target_paths(parent: PathBuf, nested_root: PathBuf) {
+        let mut expected = [
+            parent.join("top-target.txt"),
+            nested_root.join("child-target.txt"),
+            nested_root.join("deeper/deep-target.txt"),
+        ];
+        let search = Search::start("target".into(), vec![nested_root, parent]);
+        let mut paths: Vec<_> = collect_entries(&search)
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        paths.sort();
+        expected.sort();
+        assert_eq!(paths, expected);
+        assert_eq!(search.pending(), 0);
+    }
+
+    #[test]
+    fn overlapping_nested_roots_are_scanned_only_once() {
+        let directory = private_temp_dir();
+        let (parent, nested) = nested_target_tree(directory.path());
+        assert_deduped_target_paths(parent, nested);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlapping_symlink_roots_are_deduplicated_and_keep_the_display_prefix() {
+        let directory = private_temp_dir();
+        let (parent, nested) = nested_target_tree(directory.path());
+        let alias = directory.path().join("alias");
+        std::os::unix::fs::symlink(nested, &alias).unwrap();
+        assert_deduped_target_paths(parent, alias);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unmatched_directory_timestamps_break_equal_priority_ties() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        for (name, timestamp) in [("aaa", 1_000), ("zzz", 2_000)] {
+            let path = root.join(name);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join(format!("needle-{name}")), "x").unwrap();
+            fs::File::open(path)
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(timestamp))
+                .unwrap();
+        }
+        let search = start_fixture_search(root, "needle", 1, mount::is_external_mount);
+        assert_eq!(collect_names(&search), ["needle-zzz", "needle-aaa"]);
+    }
+
+    #[test]
+    fn child_is_published_while_parent_is_blocked_sending_a_result() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        fs::create_dir(root.join("match-child")).unwrap();
+        let tier = priority::SubtreeTier::User;
+        let parent = QueuedDir::new(
+            priority::rank_dir(root.to_path_buf(), tier, 0),
+            root.canonicalize().unwrap(),
+        );
+        let mut work_state = Work::new(BinaryHeap::new(), BinaryHeap::new(), HashSet::new(), 2);
+        work_state.outstanding = 1;
+        let work = (Mutex::new(work_state), Condvar::new());
+        let (tx, receiver) = mpsc::sync_channel(0);
+        let paused = AtomicBool::new(false);
+        let cancel = AtomicBool::new(false);
+        let ctx = ScanContext {
+            query: &SearchQuery::parse("match"),
+            filter: FileFilter::All,
+            previews: None,
+            tx: &tx,
+            paused: &paused,
+            cancel: &cancel,
+            work: &work,
+            priority_context: &priority::PriorityContext::from_env(),
+            is_external_mount: mount::is_external_mount,
+        };
+        let published = thread::scope(|scope| {
+            scope.spawn(|| ctx.scan_directory(parent, false));
+            let (lock, cv) = &work;
+            let (state, _) = cv
+                .wait_timeout_while(
+                    lock.lock().unwrap(),
+                    std::time::Duration::from_secs(5),
+                    |state| state.local_queue.is_empty(),
+                )
+                .unwrap();
+            let published = state.local_queue.len() == 1 && state.outstanding == 2;
+            cancel.store(true, Ordering::Relaxed);
+            cv.notify_all();
+            published
+        });
+        drop(receiver);
+        assert!(published);
+    }
+
+    #[test]
+    fn pausing_and_resuming_preserves_all_batched_results() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        for n in 0..600 {
+            fs::write(root.join(format!("match-root-{n}")), "x").unwrap();
+        }
+        for i in 0..64 {
+            let path = root.join(format!("sub-{i}"));
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("match-child"), "x").unwrap();
+        }
+        let search = Search::start("match".into(), vec![root.to_path_buf()]);
+        let first = search
+            .receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .1;
+        search.set_paused(true);
+        assert!(!search.done());
+        search.set_paused(false);
+        let entries = collect_entries(&search);
+        assert_eq!(entries.len() + 1, 664);
+        let paths: HashSet<_> = entries
+            .into_iter()
+            .map(|entry| entry.path)
+            .chain([first.path])
+            .collect();
+        assert_eq!(paths.len(), 664);
+        assert_eq!(search.pending(), 0);
+        assert_work_quiescent(&search);
     }
 
     #[test]
@@ -1060,7 +1319,10 @@ mod tests {
             (PathBuf::from("/local/alpha"), priority::SubtreeTier::User),
         ] {
             visited.insert(path.clone());
-            local_queue.push(priority::rank_dir(path, tier, 0));
+            local_queue.push(QueuedDir::new(
+                priority::rank_dir(path.clone(), tier, 0),
+                path,
+            ));
         }
         for (path, tier) in [
             (
@@ -1077,7 +1339,10 @@ mod tests {
             ),
         ] {
             visited.insert(path.clone());
-            external_queue.push(priority::rank_dir(path, tier, 0));
+            external_queue.push(QueuedDir::new(
+                priority::rank_dir(path.clone(), tier, 0),
+                path,
+            ));
         }
 
         let mut work = Work::new(local_queue, external_queue, visited, 16);
@@ -1087,9 +1352,9 @@ mod tests {
         // Local directories always pop before external ones regardless of directory priority.
         let mut popped = Vec::new();
         for _ in 0..2 {
-            let (_tier, dir, is_external) = work.try_pop().unwrap();
+            let (dir, is_external) = work.try_pop().unwrap();
             assert!(!is_external);
-            popped.push(dir);
+            popped.push(dir.canonical);
         }
         assert_eq!(
             popped,
@@ -1101,8 +1366,10 @@ mod tests {
         assert_eq!(work.external_active, 0);
 
         // External directories are capped at max_external (2) active workers.
-        let (tier1, ext1, is_ext1) = work.try_pop().unwrap();
-        let (tier2, ext2, is_ext2) = work.try_pop().unwrap();
+        let (ext1, is_ext1) = work.try_pop().unwrap();
+        let std::cmp::Reverse((tier1, _, _, _, ext1)) = ext1.rank;
+        let (ext2, is_ext2) = work.try_pop().unwrap();
+        let std::cmp::Reverse((tier2, _, _, _, ext2)) = ext2.rank;
         assert!(is_ext1 && is_ext2);
         assert_eq!(tier1, priority::SubtreeTier::CuratedRoot);
         assert_eq!(tier2, priority::SubtreeTier::CuratedRoot);
@@ -1113,7 +1380,8 @@ mod tests {
         // Finishing one external directory frees a slot for the third external directory.
         work.finish_dir(true, &cv);
         assert_eq!(work.external_active, 1);
-        let (tier3, ext3, is_ext3) = work.try_pop().unwrap();
+        let (ext3, is_ext3) = work.try_pop().unwrap();
+        let std::cmp::Reverse((tier3, _, _, _, ext3)) = ext3.rank;
         assert!(is_ext3);
         assert_eq!(tier3, priority::SubtreeTier::User);
         assert_ne!(ext3, ext1);
@@ -1122,28 +1390,33 @@ mod tests {
 
         // Duplicate canonical paths are ignored; new child dirs respect local/external split.
         work.push_dir(
-            PathBuf::from("/external/music"),
-            priority::rank_dir(
+            QueuedDir::new(
+                priority::rank_dir(
+                    PathBuf::from("/external/music"),
+                    priority::SubtreeTier::CuratedRoot,
+                    0,
+                ),
                 PathBuf::from("/external/music"),
-                priority::SubtreeTier::CuratedRoot,
-                0,
             ),
             true,
             &cv,
         );
         assert_eq!(work.outstanding, 4);
         work.push_dir(
-            PathBuf::from("/local/new_child"),
-            priority::rank_dir(
+            QueuedDir::new(
+                priority::rank_dir(
+                    PathBuf::from("/local/new_child"),
+                    priority::SubtreeTier::User,
+                    0,
+                ),
                 PathBuf::from("/local/new_child"),
-                priority::SubtreeTier::User,
-                0,
             ),
             false,
             &cv,
         );
         assert_eq!(work.outstanding, 5);
-        let (local_tier, local_child, is_ext) = work.try_pop().unwrap();
+        let (local, is_ext) = work.try_pop().unwrap();
+        let std::cmp::Reverse((local_tier, _, _, _, local_child)) = local.rank;
         assert!(!is_ext);
         assert_eq!(local_tier, priority::SubtreeTier::User);
         assert_eq!(local_child, PathBuf::from("/local/new_child"));

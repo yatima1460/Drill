@@ -55,7 +55,7 @@ impl SearchQuery {
             });
         }
         let literal = fuzzy.unwrap_or(input).trim();
-        let filename = normalized(literal);
+        let filename = normalized(literal).into_owned();
         #[cfg(any(windows, test, feature = "windows-lookups"))]
         let literal_exe = (fuzzy.is_none() && filename.ends_with(".exe") && literal != filename)
             .then(|| literal.to_owned());
@@ -139,7 +139,7 @@ impl SearchQuery {
 
     /// Whether a literal or fuzzy query exactly matches an application stem.
     pub fn exact_stem(&self, stem: &str) -> bool {
-        matches!(&self.0, Matcher::Text {filename, ..} if !filename.is_empty() && *filename == normalized(stem))
+        matches!(&self.0, Matcher::Text {filename, ..} if !filename.is_empty() && filename.as_str() == normalized(stem))
     }
 
     /// Whether this query matches against full paths rather than filenames alone.
@@ -170,7 +170,7 @@ impl SearchQuery {
             } => (filename, tokens),
         };
         let norm_name = normalized(input);
-        if !filename.is_empty() && norm_name == *filename {
+        if !filename.is_empty() && norm_name == filename.as_str() {
             return Some(MatchKind::Exact);
         }
         let matched = match tokens {

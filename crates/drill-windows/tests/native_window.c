@@ -746,7 +746,9 @@ static void check_geometry(const WCHAR *executable) {
     REQUIRE(SetWindowPos(window, NULL, normal.left, normal.top, width, height,
                          SWP_NOACTIVATE | SWP_NOZORDER));
     wait_for_bounds(&normal);
+    activate_main();
     click(edit);
+    wait_for_focus(edit);
     key(VK_ESCAPE, false);
     wait_for_exit();
 

@@ -1,4 +1,6 @@
 //! Search folds case, canonically decomposes filenames, and removes all Unicode marks.
+use std::borrow::Cow;
+
 // Each little-endian record holds inclusive u32 endpoints and a u16 UTF-8 offset and length.
 const RANGES: &[[u8; 12]] = {
     let (records, remainder) = include_bytes!("normalization/ranges.bin").as_chunks();
@@ -28,11 +30,18 @@ pub(crate) fn is_stripped_mark(c: char) -> bool {
     lower.next().is_none() && lookup_replacement(u32::from(first)).is_some_and(|(_, len)| len == 0)
 }
 
-pub(crate) fn normalized(text: &str) -> String {
+pub(crate) fn normalized(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        return if text.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            Cow::Owned(text.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(text)
+        };
+    }
     // Keep whole-string lowercasing: the lowercase form of Greek sigma depends on context.
     let lowercase = text.to_lowercase();
     if lowercase.is_ascii() {
-        return lowercase;
+        return Cow::Owned(lowercase);
     }
     let mut output = String::with_capacity(lowercase.len());
     for c in lowercase.chars() {
@@ -54,12 +63,12 @@ pub(crate) fn normalized(text: &str) -> String {
             output.push(c);
         }
     }
-    output
+    Cow::Owned(output)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::normalized;
+    use super::{normalized, Cow};
 
     #[test]
     fn folds_whole_strings_canonically_and_removes_all_mark_categories() {
@@ -75,5 +84,17 @@ mod tests {
         ] {
             assert_eq!(normalized(input), expected);
         }
+    }
+
+    #[test]
+    fn ascii_fast_paths_borrow_lowercase_and_fold_uppercase() {
+        assert!(matches!(
+            normalized("readme.md"),
+            Cow::Borrowed("readme.md")
+        ));
+        assert!(matches!(normalized(""), Cow::Borrowed("")));
+        assert!(matches!(normalized("ReadMe.md"), Cow::Owned(ref folded) if folded == "readme.md"));
+        assert!(matches!(normalized("a\u{0301}"), Cow::Owned(ref folded) if folded == "a"));
+        assert!(matches!(normalized("\u{212a}"), Cow::Owned(ref folded) if folded == "k"));
     }
 }
