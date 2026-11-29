@@ -1,0 +1,892 @@
+use std::cmp::Reverse;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SubtreeTier {
+    CuratedRoot = 0,
+    User = 1,
+    BlackHole = 2,
+    SystemHidden = 3,
+}
+
+pub(crate) type Priority = Reverse<(SubtreeTier, usize, usize, Reverse<u64>, PathBuf)>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlatformPolicy {
+    MacOs,
+    Windows,
+    Linux,
+}
+
+impl PlatformPolicy {
+    pub(crate) const fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+
+    const fn windows_separators(self) -> bool {
+        matches!(self, Self::Windows)
+    }
+}
+
+const UNIX_SYSTEM_PREFIXES: &[&str] = &[
+    "System", "Library", "private", "usr", "bin", "sbin", "proc", "sys", "dev",
+];
+
+const BLACK_HOLE_NAMES: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    ".venv",
+    ".cache",
+    ".gradle",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".npm",
+    ".cargo",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "__pycache__",
+    "venv",
+    "appdata",
+];
+
+const CURATED_USER_FOLDERS: &[&str] = &[
+    "desktop",
+    "documents",
+    "downloads",
+    "pictures",
+    "movies",
+    "videos",
+    "music",
+    "saved games",
+    "applications",
+];
+
+const WINDOWS_GAME_CHILD_PREFIXES: &[&[&str]] = &[
+    &["program files (x86)", "steam", "steamapps", "common"],
+    &["program files", "steam", "steamapps", "common"],
+    &["steamlibrary", "steamapps", "common"],
+    &["games"],
+    &["riot games"],
+    &["xboxgames"],
+    &["ubisoft game launcher", "games"],
+    &["battle.net"],
+    &["origin games"],
+    &["ea games"],
+    &["amazon games", "library"],
+    &["unreal engine"],
+];
+
+const WINDOWS_GAME_EXACT: &[&[&str]] = &[
+    &["gog games"],
+    &["program files", "epic games"],
+    &["program files (x86)", "epic games"],
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathRoot {
+    Rooted,
+    WindowsDrive(u8),
+    WindowsUnc,
+    Relative,
+}
+
+struct ParsedPath<'a> {
+    root: PathRoot,
+    components: Vec<&'a str>,
+}
+
+struct OwnedParsedPath {
+    root: PathRoot,
+    components: Vec<String>,
+}
+
+impl ParsedPath<'_> {
+    fn to_owned(&self) -> OwnedParsedPath {
+        OwnedParsedPath {
+            root: self.root,
+            components: self.components.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+}
+
+impl<'a> ParsedPath<'a> {
+    fn is_windows(&self, policy: PlatformPolicy) -> bool {
+        matches!(self.root, PathRoot::WindowsDrive(_) | PathRoot::WindowsUnc)
+            || policy.windows_separators()
+    }
+
+    fn strip_prefix<S: AsRef<str>>(
+        &self,
+        prefix_root: PathRoot,
+        prefix_components: &[S],
+        policy: PlatformPolicy,
+    ) -> Option<&[&'a str]> {
+        if self.root != prefix_root || self.components.len() < prefix_components.len() {
+            return None;
+        }
+        let ignore_case = self.is_windows(policy);
+        if components_match(
+            &self.components[..prefix_components.len()],
+            prefix_components,
+            ignore_case,
+        ) {
+            Some(&self.components[prefix_components.len()..])
+        } else {
+            None
+        }
+    }
+}
+
+fn split_components(text: &str, split_backslash: bool) -> Vec<&str> {
+    let keep = |s: &&str| !s.is_empty() && *s != ".";
+    if split_backslash {
+        text.split(['/', '\\']).filter(keep).collect()
+    } else {
+        text.split('/').filter(keep).collect()
+    }
+}
+
+fn windows_drive_prefix(text: &str) -> Option<(u8, &str)> {
+    let bytes = text.as_bytes();
+    if bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        Some((bytes[0].to_ascii_lowercase(), &text[2..]))
+    } else {
+        None
+    }
+}
+
+fn strip_verbatim_prefix(text: &str, windows_seps: bool) -> Option<&str> {
+    text.strip_prefix(r"\\?\")
+        .or_else(|| text.strip_prefix(r"\\.\"))
+        .or_else(|| {
+            if windows_seps {
+                text.strip_prefix("//?/")
+                    .or_else(|| text.strip_prefix("//./"))
+            } else {
+                None
+            }
+        })
+}
+
+fn parse_path_with(text: &str, windows_seps: bool) -> ParsedPath<'_> {
+    if let Some(rest) = strip_verbatim_prefix(text, windows_seps) {
+        if rest.len() >= 4
+            && rest.as_bytes()[..3].eq_ignore_ascii_case(b"unc")
+            && matches!(rest.as_bytes()[3], b'\\' | b'/')
+        {
+            return ParsedPath {
+                root: PathRoot::WindowsUnc,
+                components: split_components(&rest[4..], true),
+            };
+        }
+        if let Some((drive, tail)) = windows_drive_prefix(rest) {
+            return ParsedPath {
+                root: PathRoot::WindowsDrive(drive),
+                components: split_components(tail, true),
+            };
+        }
+        return ParsedPath {
+            root: PathRoot::WindowsUnc,
+            components: split_components(rest, true),
+        };
+    }
+    if let Some((drive, tail)) = windows_drive_prefix(text) {
+        return ParsedPath {
+            root: PathRoot::WindowsDrive(drive),
+            components: split_components(tail, true),
+        };
+    }
+    if text.starts_with(r"\\") || (windows_seps && text.starts_with("//")) {
+        return ParsedPath {
+            root: PathRoot::WindowsUnc,
+            components: split_components(&text[2..], true),
+        };
+    }
+    if text.starts_with('/') || (windows_seps && text.starts_with('\\')) {
+        return ParsedPath {
+            root: PathRoot::Rooted,
+            components: split_components(&text[1..], windows_seps),
+        };
+    }
+    ParsedPath {
+        root: PathRoot::Relative,
+        components: split_components(text, windows_seps),
+    }
+}
+
+fn components_match<A: AsRef<str>, B: AsRef<str>>(
+    actual: &[A],
+    expected: &[B],
+    ignore_case: bool,
+) -> bool {
+    actual.len() == expected.len()
+        && actual.iter().zip(expected).all(|(a, b)| {
+            if ignore_case {
+                a.as_ref().eq_ignore_ascii_case(b.as_ref())
+            } else {
+                a.as_ref() == b.as_ref()
+            }
+        })
+}
+
+fn starts_with_ignore_ascii_case(text: &str, prefix: &str) -> bool {
+    text.len() >= prefix.len()
+        && text.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+fn ends_with_ignore_ascii_case(text: &str, suffix: &str) -> bool {
+    text.len() >= suffix.len()
+        && text.as_bytes()[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+}
+
+fn is_black_hole_name(name: &str) -> bool {
+    BLACK_HOLE_NAMES
+        .iter()
+        .any(|entry| name.eq_ignore_ascii_case(entry))
+}
+
+fn is_windows_game_root(components: &[&str]) -> bool {
+    if components.len() == 1 && starts_with_ignore_ascii_case(components[0], "ue_") {
+        return true;
+    }
+    if WINDOWS_GAME_EXACT
+        .iter()
+        .any(|expected| components_match(components, expected, true))
+    {
+        return true;
+    }
+    if WINDOWS_GAME_CHILD_PREFIXES.iter().any(|prefix| {
+        components.len() == prefix.len() + 1
+            && components_match(&components[..prefix.len()], prefix, true)
+    }) {
+        return true;
+    }
+    components.len() == 3
+        && (components[0].eq_ignore_ascii_case("program files")
+            || components[0].eq_ignore_ascii_case("program files (x86)"))
+        && components[1].eq_ignore_ascii_case("epic games")
+        && starts_with_ignore_ascii_case(components[2], "ue_")
+}
+
+pub(crate) struct PriorityContext {
+    home: Option<OwnedParsedPath>,
+    system_roots: Vec<OwnedParsedPath>,
+    platform: PlatformPolicy,
+}
+
+impl PriorityContext {
+    pub(crate) fn from_env() -> Self {
+        let home = current_home();
+        let system_roots = current_system_roots();
+        Self::with_policy(home.as_deref(), &system_roots, PlatformPolicy::current())
+    }
+
+    pub(crate) fn with_policy(
+        home: Option<&Path>,
+        system_roots: &[PathBuf],
+        platform: PlatformPolicy,
+    ) -> Self {
+        let windows_seps = platform.windows_separators();
+        let home =
+            home.map(|path| parse_path_with(&path.to_string_lossy(), windows_seps).to_owned());
+        let system_roots = system_roots
+            .iter()
+            .filter_map(|root| {
+                let text = root.to_string_lossy();
+                let parsed = parse_path_with(&text, windows_seps);
+                (parsed.root != PathRoot::Relative && !parsed.components.is_empty())
+                    .then(|| parsed.to_owned())
+            })
+            .collect();
+        Self {
+            home,
+            system_roots,
+            platform,
+        }
+    }
+
+    fn is_system_prefix(&self, parsed: &ParsedPath<'_>) -> bool {
+        if parsed.root == PathRoot::Rooted
+            && parsed
+                .components
+                .first()
+                .is_some_and(|first| UNIX_SYSTEM_PREFIXES.contains(first))
+        {
+            return true;
+        }
+        if parsed.root == PathRoot::WindowsDrive(b'c')
+            && parsed.components.first().is_some_and(|first| {
+                first.eq_ignore_ascii_case("windows") || first.eq_ignore_ascii_case("programdata")
+            })
+        {
+            return true;
+        }
+        self.system_roots.iter().any(|root| {
+            parsed
+                .strip_prefix(root.root, &root.components, self.platform)
+                .is_some()
+        })
+    }
+
+    fn is_windows_appdata_black_hole(&self, parsed: &ParsedPath<'_>) -> bool {
+        if self.platform != PlatformPolicy::Windows {
+            return false;
+        }
+        let components = self
+            .home
+            .as_ref()
+            .and_then(|home| parsed.strip_prefix(home.root, &home.components, self.platform))
+            .unwrap_or(&parsed.components);
+        let Some(idx) = components
+            .iter()
+            .position(|component| component.eq_ignore_ascii_case("appdata"))
+        else {
+            return false;
+        };
+        let rest = &components[idx + 1..];
+        let is_local_programs = rest.len() >= 2
+            && rest[0].eq_ignore_ascii_case("local")
+            && rest[1].eq_ignore_ascii_case("programs");
+        !is_local_programs
+    }
+
+    fn is_home_library(&self, parsed: &ParsedPath<'_>) -> bool {
+        if self.platform != PlatformPolicy::MacOs {
+            return false;
+        }
+        let Some(home) = &self.home else {
+            return false;
+        };
+        let Some(rest) = parsed.strip_prefix(home.root, &home.components, self.platform) else {
+            return false;
+        };
+        let Some(first) = rest.first() else {
+            return false;
+        };
+        if !first.eq_ignore_ascii_case("library") {
+            return false;
+        }
+        let is_icloud = rest.len() >= 3
+            && rest[1].eq_ignore_ascii_case("mobile documents")
+            && rest[2].eq_ignore_ascii_case("com~apple~clouddocs");
+        !is_icloud
+    }
+
+    fn is_curated_root(&self, parsed: &ParsedPath<'_>) -> bool {
+        if parsed.root == PathRoot::Rooted && parsed.components == ["Applications"] {
+            return true;
+        }
+        if let Some(home) = &self.home {
+            if let Some(rest) = parsed.strip_prefix(home.root, &home.components, self.platform) {
+                if rest.len() == 1
+                    && CURATED_USER_FOLDERS
+                        .iter()
+                        .any(|folder| rest[0].eq_ignore_ascii_case(folder))
+                {
+                    return true;
+                }
+                if rest.len() == 3
+                    && rest[0].eq_ignore_ascii_case("documents")
+                    && rest[1].eq_ignore_ascii_case("unreal projects")
+                {
+                    return true;
+                }
+                if self.platform == PlatformPolicy::MacOs
+                    && rest.len() == 3
+                    && rest[0].eq_ignore_ascii_case("library")
+                    && rest[1].eq_ignore_ascii_case("mobile documents")
+                    && rest[2].eq_ignore_ascii_case("com~apple~clouddocs")
+                {
+                    return true;
+                }
+            }
+        }
+        if matches!(parsed.root, PathRoot::WindowsDrive(_)) {
+            return is_windows_game_root(&parsed.components);
+        }
+        false
+    }
+
+    pub(crate) fn root_tier(&self, path: &Path, system_attribute: bool) -> SubtreeTier {
+        let text = path.to_string_lossy();
+        let parsed = parse_path_with(&text, self.platform.windows_separators());
+        let leaf = parsed.components.last().copied().unwrap_or("");
+        let effective_system_attr = system_attribute && !parsed.components.is_empty();
+        let base = self.dir_tier_parsed(&parsed, leaf, effective_system_attr);
+        if base != SubtreeTier::User {
+            return base;
+        }
+        if self.is_curated_root(&parsed) {
+            SubtreeTier::CuratedRoot
+        } else {
+            SubtreeTier::User
+        }
+    }
+
+    pub(crate) fn dir_tier(&self, path: &Path, name: &str, system_attribute: bool) -> SubtreeTier {
+        let text = path.to_string_lossy();
+        let parsed = parse_path_with(&text, self.platform.windows_separators());
+        let leaf = if name.is_empty() || name == "." {
+            parsed.components.last().copied().unwrap_or("")
+        } else {
+            name
+        };
+        self.dir_tier_parsed(&parsed, leaf, system_attribute)
+    }
+
+    fn dir_tier_parsed(
+        &self,
+        parsed: &ParsedPath<'_>,
+        leaf: &str,
+        system_attribute: bool,
+    ) -> SubtreeTier {
+        if system_attribute || self.is_system_prefix(parsed) {
+            return SubtreeTier::SystemHidden;
+        }
+        if leaf.ends_with('~') || ends_with_ignore_ascii_case(leaf, ".app") {
+            return SubtreeTier::SystemHidden;
+        }
+        if is_black_hole_name(leaf) {
+            return SubtreeTier::BlackHole;
+        }
+        if leaf.starts_with('.') && leaf != "." && leaf != ".." {
+            return SubtreeTier::SystemHidden;
+        }
+        if self.is_windows_appdata_black_hole(parsed) || self.is_home_library(parsed) {
+            return SubtreeTier::BlackHole;
+        }
+        SubtreeTier::User
+    }
+
+    pub(crate) fn child_tier(
+        &self,
+        parent: SubtreeTier,
+        path: &Path,
+        name: &str,
+        system_attribute: bool,
+    ) -> SubtreeTier {
+        let own = self.dir_tier(path, name, system_attribute);
+        if own == SubtreeTier::User {
+            parent
+        } else {
+            parent.max(own)
+        }
+    }
+}
+
+fn current_home() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn current_system_roots() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        ["SystemRoot", "ProgramData"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+pub(crate) fn rank_dir(path: PathBuf, tier: SubtreeTier, modified: u64) -> Priority {
+    let depth = path.components().count();
+    let len = path.to_string_lossy().len();
+    Reverse((tier, depth, len, Reverse(modified), path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curated_roots_beat_generic_roots_unless_demoted() {
+        let mac_home = Path::new("/Users/alice");
+        let mac = PriorityContext::with_policy(Some(mac_home), &[], PlatformPolicy::MacOs);
+        for (path, sys_attr, expected) in [
+            ("/Users/alice/Desktop", false, SubtreeTier::CuratedRoot),
+            ("/Users/alice/Documents", false, SubtreeTier::CuratedRoot),
+            ("/Users/alice/Desktop/.", false, SubtreeTier::CuratedRoot),
+            (
+                "/Users/alice/Library/Mobile Documents/com~apple~CloudDocs",
+                false,
+                SubtreeTier::CuratedRoot,
+            ),
+            (
+                "/Users/alice/library/mobile documents/com~apple~clouddocs",
+                false,
+                SubtreeTier::CuratedRoot,
+            ),
+            ("/Applications", false, SubtreeTier::CuratedRoot),
+            ("/Users/alice/Desktop", true, SubtreeTier::SystemHidden),
+            ("/Users/alice/Library", false, SubtreeTier::BlackHole),
+            ("/usr/bin", false, SubtreeTier::SystemHidden),
+            ("/usr/local/bin", false, SubtreeTier::SystemHidden),
+            ("/", false, SubtreeTier::User),
+            ("/Users/alice/Projects", false, SubtreeTier::User),
+        ] {
+            assert_eq!(mac.root_tier(Path::new(path), sys_attr), expected, "{path}");
+        }
+
+        let win_home = Path::new(r"C:\Users\alice");
+        let win = PriorityContext::with_policy(Some(win_home), &[], PlatformPolicy::Windows);
+        for (path, expected) in [
+            (r"C:\Users\alice\Saved Games", SubtreeTier::CuratedRoot),
+            (r"\\?\C:\Users\alice\Desktop", SubtreeTier::CuratedRoot),
+            (
+                r"D:\SteamLibrary\steamapps\common\Hades",
+                SubtreeTier::CuratedRoot,
+            ),
+            (r"C:\Users\alice\AppData\Roaming", SubtreeTier::BlackHole),
+            (r"C:\Users\alice\AppData\Local", SubtreeTier::BlackHole),
+            (r"C:\Users\alice\AppData\Local\Programs", SubtreeTier::User),
+            (r"C:\", SubtreeTier::User),
+            (r"C:\Windows", SubtreeTier::SystemHidden),
+            (r"C:\ProgramData", SubtreeTier::SystemHidden),
+        ] {
+            assert_eq!(win.root_tier(Path::new(path), false), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn dot_and_dotdot_roots_remain_user_tier() {
+        let ctx = PriorityContext::with_policy(
+            Some(Path::new("/Users/alice")),
+            &[],
+            PlatformPolicy::MacOs,
+        );
+        assert_eq!(ctx.root_tier(Path::new("."), false), SubtreeTier::User);
+        assert_eq!(ctx.root_tier(Path::new(".."), false), SubtreeTier::User);
+        assert_eq!(ctx.dir_tier(Path::new("."), ".", false), SubtreeTier::User);
+        assert_eq!(
+            ctx.dir_tier(Path::new(".."), "..", false),
+            SubtreeTier::User
+        );
+        assert_eq!(
+            ctx.root_tier(Path::new("/Users/alice/Desktop/."), false),
+            SubtreeTier::CuratedRoot
+        );
+    }
+
+    #[test]
+    fn windows_verbatim_unc_and_mixed_separator_paths() {
+        let win = PriorityContext::with_policy(
+            Some(Path::new("/home/user")),
+            &[],
+            PlatformPolicy::Windows,
+        );
+        assert_eq!(
+            win.dir_tier(Path::new(r"\\?\C:\Windows\System32"), "System32", false),
+            SubtreeTier::SystemHidden
+        );
+        assert_eq!(
+            win.root_tier(Path::new(r"\\?\UNC\server\share"), false),
+            SubtreeTier::User
+        );
+        assert_eq!(
+            win.root_tier(Path::new(r"/home/user\Desktop"), false),
+            SubtreeTier::CuratedRoot
+        );
+        let win_c = PriorityContext::with_policy(
+            Some(Path::new(r"C:\Users\alice")),
+            &[],
+            PlatformPolicy::Windows,
+        );
+        assert_eq!(
+            win_c.root_tier(Path::new(r"\\?\C:\Users\alice\Desktop"), false),
+            SubtreeTier::CuratedRoot
+        );
+    }
+
+    #[test]
+    fn visible_non_dictionary_user_dirs_outrank_hidden_system_and_black_hole_dirs() {
+        let home = Path::new("/Users/alice");
+        let mac = PriorityContext::with_policy(Some(home), &[], PlatformPolicy::MacOs);
+        let sys_resources = rank_dir(
+            PathBuf::from("/System/Library/Resources"),
+            mac.dir_tier(Path::new("/System/Library/Resources"), "Resources", false),
+            1_000,
+        );
+        let usr_doc = rank_dir(
+            PathBuf::from("/usr/share/doc"),
+            mac.dir_tier(Path::new("/usr/share/doc"), "doc", false),
+            1_000,
+        );
+        let dot_hidden = rank_dir(
+            PathBuf::from("/Users/alice/.hidden"),
+            mac.dir_tier(Path::new("/Users/alice/.hidden"), ".hidden", false),
+            1_000,
+        );
+        let node_modules = rank_dir(
+            PathBuf::from("/Users/alice/node_modules"),
+            mac.dir_tier(
+                Path::new("/Users/alice/node_modules"),
+                "node_modules",
+                false,
+            ),
+            1_000,
+        );
+        let home_library = rank_dir(
+            PathBuf::from("/Users/alice/Library"),
+            mac.dir_tier(Path::new("/Users/alice/Library"), "Library", false),
+            1_000,
+        );
+
+        for name in ["my-project", "2026_vacanze", "日本語"] {
+            let path = PathBuf::from(format!("/Users/alice/very/deep/folder/{name}"));
+            let tier = mac.dir_tier(&path, name, false);
+            assert_eq!(tier, SubtreeTier::User, "{name}");
+            let user_rank = rank_dir(path, tier, 0);
+            assert!(user_rank > sys_resources, "{name}");
+            assert!(user_rank > usr_doc, "{name}");
+            assert!(user_rank > dot_hidden, "{name}");
+            assert!(user_rank > node_modules, "{name}");
+            assert!(user_rank > home_library, "{name}");
+        }
+    }
+
+    #[test]
+    fn children_inherit_curated_and_demoted_parent_tiers() {
+        let home = Path::new("/Users/alice");
+        let mac = PriorityContext::with_policy(Some(home), &[], PlatformPolicy::MacOs);
+
+        // CuratedRoot propagates through visible user folders until a demoted boundary.
+        let desktop = mac.root_tier(Path::new("/Users/alice/Desktop"), false);
+        assert_eq!(desktop, SubtreeTier::CuratedRoot);
+        let project = mac.child_tier(
+            desktop,
+            Path::new("/Users/alice/Desktop/my-project"),
+            "my-project",
+            false,
+        );
+        assert_eq!(project, SubtreeTier::CuratedRoot);
+        assert_eq!(
+            mac.child_tier(
+                project,
+                Path::new("/Users/alice/Desktop/my-project/node_modules"),
+                "node_modules",
+                false,
+            ),
+            SubtreeTier::BlackHole
+        );
+        assert_eq!(
+            mac.child_tier(
+                project,
+                Path::new("/Users/alice/Desktop/my-project/.hidden"),
+                ".hidden",
+                false,
+            ),
+            SubtreeTier::SystemHidden
+        );
+
+        let cases: &[(&str, SubtreeTier, &[&str])] = &[
+            (
+                "/Users/alice/repo/.git",
+                SubtreeTier::BlackHole,
+                &["objects"],
+            ),
+            ("/Users/alice/repo/.git", SubtreeTier::BlackHole, &["refs"]),
+            (
+                "/Users/alice/app/node_modules",
+                SubtreeTier::BlackHole,
+                &["chalk", "source"],
+            ),
+            (
+                "/Applications/Foo.app",
+                SubtreeTier::SystemHidden,
+                &["Contents", "Resources"],
+            ),
+            ("/Users/alice/Library", SubtreeTier::BlackHole, &["Caches"]),
+        ];
+        for (start, expected_tier, chain) in cases {
+            let mut path = PathBuf::from(start);
+            let start_name = path.file_name().unwrap().to_str().unwrap();
+            let mut tier = mac.dir_tier(&path, start_name, false);
+            assert_eq!(tier, *expected_tier, "{start}");
+            for child in *chain {
+                path.push(child);
+                tier = mac.child_tier(tier, &path, child, false);
+                assert_eq!(tier, *expected_tier, "{}", path.display());
+            }
+        }
+    }
+
+    #[test]
+    fn dot_hidden_outranks_parent_library_or_appdata_and_policy_is_platform_scoped() {
+        let mac = PriorityContext::with_policy(
+            Some(Path::new("/Users/alice")),
+            &[],
+            PlatformPolicy::MacOs,
+        );
+        assert_eq!(
+            mac.dir_tier(Path::new("/Users/alice/Library/.Trash"), ".Trash", false),
+            SubtreeTier::SystemHidden
+        );
+        assert_eq!(
+            mac.dir_tier(Path::new("/Users/alice/Library/.cache"), ".cache", false),
+            SubtreeTier::BlackHole
+        );
+
+        let linux = PriorityContext::with_policy(
+            Some(Path::new("/home/alice")),
+            &[],
+            PlatformPolicy::Linux,
+        );
+        assert_eq!(
+            linux.dir_tier(Path::new("/home/alice/Library"), "Library", false),
+            SubtreeTier::User
+        );
+        assert_eq!(
+            linux.dir_tier(Path::new("/home/alice/appdata/Roaming"), "Roaming", false),
+            SubtreeTier::User
+        );
+
+        let win = PriorityContext::with_policy(
+            Some(Path::new(r"C:\Users\alice")),
+            &[],
+            PlatformPolicy::Windows,
+        );
+        assert_eq!(
+            win.dir_tier(
+                Path::new(r"C:\Users\alice\AppData\Local\.hidden"),
+                ".hidden",
+                false
+            ),
+            SubtreeTier::SystemHidden
+        );
+        assert_eq!(
+            win.dir_tier(
+                Path::new(r"C:\Users\alice\AppData\Local\Temp"),
+                "Temp",
+                false
+            ),
+            SubtreeTier::BlackHole
+        );
+        assert_eq!(
+            win.dir_tier(
+                Path::new(r"C:\Users\alice\AppData\Local\Programs\VSCode"),
+                "VSCode",
+                false
+            ),
+            SubtreeTier::User
+        );
+    }
+
+    #[test]
+    fn windows_prefix_matching_is_case_insensitive_and_component_bounded() {
+        let custom_roots = [
+            PathBuf::from(r"D:\WinRoot"),
+            PathBuf::from(r"E:\ProgramData"),
+            PathBuf::from("relative/ignored"),
+        ];
+        let win = PriorityContext::with_policy(None, &custom_roots, PlatformPolicy::Windows);
+        assert_eq!(
+            win.dir_tier(Path::new(r"c:\windows\system32"), "system32", false),
+            SubtreeTier::SystemHidden
+        );
+        assert_eq!(
+            win.dir_tier(Path::new(r"d:\winroot\fonts"), "fonts", false),
+            SubtreeTier::SystemHidden
+        );
+        assert_eq!(
+            win.dir_tier(Path::new(r"C:\WindowsBackup"), "WindowsBackup", false),
+            SubtreeTier::User
+        );
+        assert_eq!(
+            win.dir_tier(Path::new(r"D:\WinRootBackup"), "WinRootBackup", false),
+            SubtreeTier::User
+        );
+        assert_eq!(
+            win.dir_tier(Path::new("relative/ignored/file"), "file", false),
+            SubtreeTier::User
+        );
+    }
+
+    #[test]
+    fn bare_volume_roots_ignore_system_attribute_and_utf8_verbatim_paths_do_not_panic() {
+        let win = PriorityContext::with_policy(
+            Some(Path::new(r"C:\Users\alice")),
+            &[],
+            PlatformPolicy::Windows,
+        );
+        assert_eq!(win.root_tier(Path::new(r"D:\"), true), SubtreeTier::User);
+        assert_eq!(
+            win.root_tier(Path::new(r"\\?\D:\"), true),
+            SubtreeTier::User
+        );
+        assert_eq!(
+            win.dir_tier(Path::new(r"\\?\éé\dir"), "dir", false),
+            SubtreeTier::User
+        );
+        assert_eq!(
+            win.dir_tier(Path::new(r"\\?\a日本語\dir"), "dir", false),
+            SubtreeTier::User
+        );
+
+        let mac = PriorityContext::with_policy(
+            Some(Path::new("/Users/alice")),
+            &[],
+            PlatformPolicy::MacOs,
+        );
+        assert_eq!(mac.root_tier(Path::new("/"), true), SubtreeTier::User);
+        assert_eq!(
+            mac.root_tier(Path::new("/Users/alice/Desktop"), true),
+            SubtreeTier::SystemHidden
+        );
+    }
+
+    #[test]
+    fn windows_home_inside_temp_does_not_demote_children() {
+        let home = Path::new(r"C:\Users\runner\AppData\Local\Temp\fixture");
+        let win = PriorityContext::with_policy(Some(home), &[], PlatformPolicy::Windows);
+        assert_eq!(
+            win.root_tier(
+                Path::new(r"C:\Users\runner\AppData\Local\Temp\fixture\Desktop"),
+                false
+            ),
+            SubtreeTier::CuratedRoot
+        );
+        assert_eq!(
+            win.dir_tier(
+                Path::new(r"C:\Users\runner\AppData\Local\Temp\fixture\projects"),
+                "projects",
+                false
+            ),
+            SubtreeTier::User
+        );
+        assert_eq!(
+            win.dir_tier(
+                Path::new(r"C:\Users\runner\AppData\Local\Temp\fixture\AppData\Local\Temp"),
+                "Temp",
+                false
+            ),
+            SubtreeTier::BlackHole
+        );
+        assert_eq!(
+            win.dir_tier(Path::new(r"C:\Users\bob\AppData\Roaming"), "Roaming", false),
+            SubtreeTier::BlackHole
+        );
+    }
+}

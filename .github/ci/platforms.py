@@ -72,7 +72,7 @@ def scans_source(path):
         return True
     if path.startswith("vendor/") or path.rsplit("/", 1)[-1] == "Cargo.lock":
         return False
-    if path in {"src/assets/wordsalpha.txt", "tools/website-ci/package-lock.json",
+    if path in {"tools/website-ci/package-lock.json",
                 "src/assets/drill.svg", "src/assets/drill-macos.svg", "docs/drill.svg"}:
         return False
     return not path.lower().endswith((".png", ".ico", ".icns", ".ttf", ".woff", ".woff2",

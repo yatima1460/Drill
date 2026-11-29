@@ -1,5 +1,7 @@
 use super::*;
 use std::sync::atomic::AtomicUsize;
+#[cfg(windows)]
+use std::sync::OnceLock;
 
 struct Permit(Arc<AtomicUsize>);
 impl Permit {
