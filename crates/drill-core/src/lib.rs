@@ -284,6 +284,29 @@ impl Search {
         filter: FileFilter,
         previews: Option<Arc<Mutex<PreviewPaths>>>,
     ) -> Self {
+        let worker_count = thread::available_parallelism()
+            .map_or(4, |v| v.get())
+            .clamp(1, 16);
+        Self::start_with_context(
+            query,
+            roots,
+            startup_cancel,
+            filter,
+            previews,
+            Arc::new(priority::PriorityContext::from_env()),
+            worker_count,
+        )
+    }
+
+    fn start_with_context(
+        query: SearchQuery,
+        roots: Vec<PathBuf>,
+        startup_cancel: Arc<AtomicBool>,
+        filter: FileFilter,
+        previews: Option<Arc<Mutex<PreviewPaths>>>,
+        priority_context: Arc<priority::PriorityContext>,
+        worker_count: usize,
+    ) -> Self {
         let roots = if query.error().is_some() {
             Vec::new()
         } else {
@@ -293,8 +316,6 @@ impl Search {
         let paused = Arc::new(AtomicBool::new(false));
         let (tx, receiver) = mpsc::sync_channel(512);
         let cancel = Arc::new(AtomicBool::new(false));
-        let home = Arc::new(priority::current_home());
-        let system_roots = Arc::new(priority::current_system_roots());
         let mut visited = HashSet::new();
         let roots: Vec<PathBuf> = roots
             .into_iter()
@@ -311,8 +332,7 @@ impl Search {
             .cloned()
             .map(|path| {
                 let (system_attribute, modified) = dir_metadata(&path);
-                let tier =
-                    priority::root_tier(&path, system_attribute, home.as_deref(), &system_roots);
+                let tier = priority_context.root_tier(&path, system_attribute);
                 priority::rank_dir(path, tier, modified)
             })
             .collect();
@@ -325,9 +345,7 @@ impl Search {
             }),
             Condvar::new(),
         ));
-        let count = thread::available_parallelism()
-            .map_or(4, |v| v.get())
-            .clamp(1, 16);
+        let count = worker_count.max(1);
         let mut workers = Vec::new();
         for _ in 0..count {
             if outstanding == 0 || startup_cancel.load(Ordering::Relaxed) {
@@ -337,8 +355,7 @@ impl Search {
                 (tx.clone(), cancel.clone(), work.clone(), query.clone());
             let paused = paused.clone();
             let previews = previews.clone();
-            let home = home.clone();
-            let system_roots = system_roots.clone();
+            let priority_context = priority_context.clone();
             workers.push(thread::spawn(move || loop {
                 let (parent_tier, dir) = {
                     let (lock, cv) = &*work;
@@ -374,13 +391,11 @@ impl Search {
                                 fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
                             let name = item.file_name().to_string_lossy().into_owned();
                             let (system_attribute, modified) = dir_metadata(&path);
-                            let tier = priority::child_tier(
+                            let tier = priority_context.child_tier(
                                 parent_tier,
                                 &path,
                                 &name,
                                 system_attribute,
-                                home.as_deref(),
-                                &system_roots,
                             );
                             let ranked = priority::rank_dir(path.clone(), tier, modified);
                             if accepted {
@@ -599,41 +614,74 @@ mod tests {
     #[test]
     fn priorities_favor_curated_and_visible_user_directories() {
         let home = Path::new("/home/user");
-        let curated = priority::rank_dir(
-            home.join("Desktop"),
-            priority::root_tier(&home.join("Desktop"), false, Some(home), &[]),
-            0,
+        let ctx = priority::PriorityContext::with_policy(
+            Some(home),
+            &[],
+            priority::PlatformPolicy::Linux,
         );
-        let visible = priority::rank_dir(
-            home.join("2026_vacanze"),
-            priority::dir_tier(
-                &home.join("2026_vacanze"),
-                "2026_vacanze",
-                false,
-                Some(home),
-                &[],
-            ),
-            0,
-        );
-        let black_hole = priority::rank_dir(
-            home.join("node_modules"),
-            priority::dir_tier(
-                &home.join("node_modules"),
-                "node_modules",
-                false,
-                Some(home),
-                &[],
-            ),
-            1_000,
-        );
-        let hidden = priority::rank_dir(
-            home.join(".zzzzqxyz"),
-            priority::dir_tier(&home.join(".zzzzqxyz"), ".zzzzqxyz", false, Some(home), &[]),
-            1_000,
-        );
+        let curated_tier = ctx.root_tier(&home.join("Desktop"), false);
+        let visible_tier = ctx.dir_tier(&home.join("2026_vacanze"), "2026_vacanze", false);
+        let black_hole_tier = ctx.dir_tier(&home.join("node_modules"), "node_modules", false);
+        let hidden_tier = ctx.dir_tier(&home.join(".zzzzqxyz"), ".zzzzqxyz", false);
+        assert_eq!(curated_tier, priority::SubtreeTier::CuratedRoot);
+        assert_eq!(visible_tier, priority::SubtreeTier::User);
+        assert_eq!(black_hole_tier, priority::SubtreeTier::BlackHole);
+        assert_eq!(hidden_tier, priority::SubtreeTier::SystemHidden);
+
+        let curated = priority::rank_dir(home.join("Desktop"), curated_tier, 0);
+        let visible = priority::rank_dir(home.join("2026_vacanze"), visible_tier, 0);
+        let black_hole = priority::rank_dir(home.join("node_modules"), black_hole_tier, 1_000);
+        let hidden = priority::rank_dir(home.join(".zzzzqxyz"), hidden_tier, 1_000);
         assert!(curated > visible);
         assert!(visible > black_hole);
         assert!(black_hole > hidden);
+    }
+
+    #[test]
+    fn search_threads_root_and_inherited_child_tiers_into_visit_order() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        for dir in [
+            "Desktop/my-project/deep",
+            "projects/sub/target",
+            "projects/node_modules/chalk/source",
+            "projects/Foo.app/Contents/Resources",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in [
+            "Desktop/my-project/deep/needle-curated.txt",
+            "projects/sub/needle-visible.txt",
+            "projects/sub/target/needle-target.txt",
+            "projects/node_modules/chalk/source/needle-blackhole.txt",
+            "projects/Foo.app/Contents/Resources/needle-hidden.txt",
+        ] {
+            fs::write(root.join(file), "x").unwrap();
+        }
+        let ctx = Arc::new(priority::PriorityContext::with_policy(
+            Some(root),
+            &[],
+            priority::PlatformPolicy::current(),
+        ));
+        let names = collect_names(Search::start_with_context(
+            SearchQuery::parse("needle"),
+            vec![root.join("Desktop"), root.join("projects")],
+            Arc::new(AtomicBool::new(false)),
+            FileFilter::All,
+            None,
+            ctx,
+            1,
+        ));
+        assert_eq!(
+            names,
+            vec![
+                "needle-curated.txt",
+                "needle-visible.txt",
+                "needle-target.txt",
+                "needle-blackhole.txt",
+                "needle-hidden.txt",
+            ]
+        );
     }
 
     #[test]
