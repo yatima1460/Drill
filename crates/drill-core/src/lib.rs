@@ -548,6 +548,8 @@ mod tests {
                 ("", MatchKind::Partial),
                 ("real", MatchKind::Exact),
                 (expected, MatchKind::Exact),
+                ("rea", MatchKind::Prefix),
+                ("eal", MatchKind::Partial),
                 ("real.*", MatchKind::Partial),
                 ("regex:^real[.]", MatchKind::Partial),
             ] {

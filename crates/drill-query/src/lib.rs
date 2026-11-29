@@ -197,13 +197,22 @@ impl SearchQuery {
                     })
             }
         };
-        matched.then_some(MatchKind::Partial)
+        if !matched {
+            return None;
+        }
+        if !filename.is_empty() && name.starts_with(filename.as_str()) {
+            Some(MatchKind::Prefix)
+        } else {
+            Some(MatchKind::Partial)
+        }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Relevance tier of a filename match, ordered from strongest to weakest (`Exact < Prefix < Partial`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MatchKind {
     Exact,
+    Prefix,
     Partial,
 }
 
@@ -328,9 +337,37 @@ mod tests {
 
     #[test]
     fn prepared_queries_handle_whitespace_and_rank_the_whole_filename() {
+        assert!(MatchKind::Exact < MatchKind::Prefix && MatchKind::Prefix < MatchKind::Partial);
         let query = SearchQuery::parse("  fuzzy:  röM.EXE  ");
         assert_eq!(query.classify("rom.exe"), Some(MatchKind::Exact));
-        assert_eq!(query.classify("rom.exe.bak"), Some(MatchKind::Partial));
+        assert_eq!(query.classify("rom.exe.bak"), Some(MatchKind::Prefix));
+        assert_eq!(query.classify("old-rom.exe.bak"), Some(MatchKind::Partial));
+        let plain = SearchQuery::parse("rom.exe");
+        assert_eq!(plain.classify("rom.exe"), Some(MatchKind::Exact));
+        assert_eq!(plain.classify("rom.exe.bak"), Some(MatchKind::Prefix));
+        assert_eq!(plain.classify("old-rom.exe.bak"), Some(MatchKind::Partial));
+        assert_eq!(
+            SearchQuery::parse("").classify("rom.exe"),
+            Some(MatchKind::Partial)
+        );
+        assert_eq!(
+            SearchQuery::parse("glob:rom*").classify("rom.exe"),
+            Some(MatchKind::Partial)
+        );
+        assert_eq!(
+            SearchQuery::parse("regex:^rom").classify("rom.exe"),
+            Some(MatchKind::Partial)
+        );
+        let multi = SearchQuery::parse("project notes");
+        assert_eq!(multi.classify("Project Notes.txt"), Some(MatchKind::Prefix));
+        assert_eq!(
+            multi.classify("My Project Notes.txt"),
+            Some(MatchKind::Partial)
+        );
+        assert_eq!(
+            multi.classify("Notes Project.txt"),
+            Some(MatchKind::Partial)
+        );
         for text in [
             "project  notes",
             "fuzzy: project  notes",

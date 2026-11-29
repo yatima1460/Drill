@@ -6,16 +6,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 fn classify(app: &DesktopApp, query: &SearchQuery) -> Option<MatchKind> {
     let filename = app.path.file_name()?.to_string_lossy();
-    let mut partial = false;
+    let mut best: Option<MatchKind> = None;
     for value in [app.display_name.as_str(), &app.id, &filename] {
-        match query.classify(value) {
-            Some(MatchKind::Exact) => return Some(MatchKind::Exact),
-            Some(MatchKind::Partial) => partial = true,
-            None => {}
+        if let Some(rank) = query.classify(value) {
+            if rank == MatchKind::Exact {
+                return Some(MatchKind::Exact);
+            }
+            best = Some(best.map_or(rank, |current| current.min(rank)));
         }
     }
-    (partial || (!app.keywords.is_empty() && query.classify(&app.keywords).is_some()))
-        .then_some(MatchKind::Partial)
+    best.or_else(|| {
+        (!app.keywords.is_empty() && query.classify(&app.keywords).is_some())
+            .then_some(MatchKind::Partial)
+    })
 }
 
 // GIO chooses the visible desktop file for each registered app ID, including
@@ -120,6 +123,10 @@ mod tests {
             ("urejevalnik", MatchKind::Exact),
             ("suite-editor.desktop", MatchKind::Exact),
             ("editor.desktop", MatchKind::Exact),
+            ("urej", MatchKind::Prefix),
+            ("suite-", MatchKind::Prefix),
+            ("editor", MatchKind::Prefix),
+            ("valnik", MatchKind::Partial),
             ("writing", MatchKind::Partial),
             ("*editor.desktop", MatchKind::Partial),
             ("regex:^urej", MatchKind::Partial),
@@ -149,5 +156,32 @@ mod tests {
         ));
         cancel.store(true, Ordering::Relaxed);
         assert!(search("").is_empty());
+    }
+
+    #[test]
+    fn classify_picks_best_rank_across_fields_regardless_of_order() {
+        let app = |display_name: &str, id: &str, filename: &str| DesktopApp {
+            id: id.into(),
+            path: Path::new("/apps").join(filename),
+            display_name: display_name.into(),
+            keywords: String::new(),
+            icon_names: Vec::new(),
+        };
+        let query = SearchQuery::parse("editor");
+        assert_eq!(
+            classify(&app("Text Editor", "editor.desktop", "x.desktop"), &query),
+            Some(MatchKind::Prefix)
+        );
+        assert_eq!(
+            classify(
+                &app("Editor Pro", "suite-editor.desktop", "my-editor.desktop"),
+                &query
+            ),
+            Some(MatchKind::Prefix)
+        );
+        assert_eq!(
+            classify(&app("Editor Pro", "suite-editor.desktop", "editor"), &query),
+            Some(MatchKind::Exact)
+        );
     }
 }

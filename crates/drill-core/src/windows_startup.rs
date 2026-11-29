@@ -253,7 +253,8 @@ mod tests {
         fs::create_dir(&other).unwrap();
         fs::write(system.join("tool.exe"), b"first").unwrap();
         fs::write(other.join("tool.exe"), b"copy").unwrap();
-        fs::write(other.join("tool.exe.bak"), b"partial").unwrap();
+        fs::write(other.join("tool.exe.bak"), b"prefix").unwrap();
+        fs::write(other.join("old-tool.exe.bak"), b"partial").unwrap();
         let (release_walk, walk_gate) = mpsc::channel();
         let (entered_secondary, secondary) = mpsc::channel();
         let (release_probe, probe_gate) = mpsc::channel();
@@ -294,8 +295,9 @@ mod tests {
         assert_eq!(
             remaining,
             [
+                ("old-tool.exe.bak".into(), MatchKind::Partial),
                 ("tool.exe".into(), MatchKind::Exact),
-                ("tool.exe.bak".into(), MatchKind::Partial)
+                ("tool.exe.bak".into(), MatchKind::Prefix),
             ]
         );
         release_probe.send(()).unwrap();

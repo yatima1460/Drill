@@ -205,7 +205,7 @@ fn streams_original_path_bytes_alongside_utf8_display_name_and_metadata() {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap();
         assert_eq!(fs::read(hit.path).unwrap(), b"abc");
-        assert_eq!(hit.rank, 1);
+        assert_eq!(hit.rank, 2);
         assert!(!hit.is_dir);
         assert_eq!(hit.size, 3);
         assert_eq!(
@@ -221,15 +221,17 @@ fn apps_use_core_bundle_filter_stem_ranking_and_empty_query_behavior() {
     let root = dir.path();
     fs::create_dir_all(root.join("Notes.app/Notes Inside.app")).unwrap();
     fs::create_dir(root.join("Notes Pro.APP")).unwrap();
+    fs::create_dir(root.join("My Notes.app")).unwrap();
     fs::write(root.join("Notes.txt"), []).unwrap();
     fs::write(root.join("Notes Other.app"), []).unwrap();
-    let mut hits = Handle::new("notes", true, root).drain(2);
+    let mut hits = Handle::new("notes", true, root).drain(3);
     hits.sort_by_key(|hit| hit.rank);
-    assert_eq!(hits.len(), 2);
+    assert_eq!(hits.len(), 3);
     assert_eq!((&*hits[0].name, hits[0].rank), ("Notes.app", 0));
     assert_eq!((&*hits[1].name, hits[1].rank), ("Notes Pro.APP", 1));
+    assert_eq!((&*hits[2].name, hits[2].rank), ("My Notes.app", 2));
     assert!(hits.iter().all(|hit| hit.is_dir));
-    assert_eq!(Handle::new(" ", true, root).drain(2).len(), 2);
+    assert_eq!(Handle::new(" ", true, root).drain(3).len(), 3);
     assert!(Handle::new(" ", false, root).drain(2).is_empty());
     assert!(Handle::new("fuzzy:", true, root).drain(2).is_empty());
 }
