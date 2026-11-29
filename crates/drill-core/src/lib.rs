@@ -459,6 +459,9 @@ impl Search {
                 continue;
             }
             let is_external = is_external_mount(&canonical);
+            if startup_cancel.load(Ordering::Relaxed) {
+                break;
+            }
             let (system_attribute, modified) = dir_metadata(&path);
             let tier = priority_context.root_tier(&path, system_attribute);
             let ranked = priority::rank_dir(path, tier, modified);
