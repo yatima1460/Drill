@@ -1,9 +1,22 @@
-#![forbid(unsafe_code)]
 //! Tokenized fuzzy matching with CamelCase/punctuation boundaries, acronym initials, and bounded OSA.
 
-use crate::normalization::normalized;
+use crate::normalization::{is_stripped_mark, normalized};
 
 const MAX_FUZZY_QUERY_CHARS: usize = 64;
+const MAX_FUZZY_EDITS: usize = MAX_FUZZY_QUERY_CHARS / 3;
+const MAX_FUZZY_WORD_CHARS: usize = MAX_FUZZY_QUERY_CHARS + MAX_FUZZY_EDITS;
+const OSA_ROW_CAP: usize = MAX_FUZZY_QUERY_CHARS + 1;
+
+pub(crate) struct FuzzyToken {
+    norm: String,
+    chars: Vec<char>,
+    sub_tokens: Vec<FuzzySubToken>,
+}
+
+struct FuzzySubToken {
+    norm: String,
+    chars: Vec<char>,
+}
 
 struct FilenameTokens {
     words: Vec<Vec<char>>,
@@ -11,17 +24,13 @@ struct FilenameTokens {
 }
 
 struct OsaScratch {
-    prev2: Vec<usize>,
-    prev: Vec<usize>,
-    curr: Vec<usize>,
+    rows: [[u8; OSA_ROW_CAP]; 3],
 }
 
 impl OsaScratch {
     fn new() -> Self {
         Self {
-            prev2: Vec::new(),
-            prev: Vec::new(),
-            curr: Vec::new(),
+            rows: [[0; OSA_ROW_CAP]; 3],
         }
     }
 
@@ -29,51 +38,65 @@ impl OsaScratch {
     fn within_distance(&mut self, word: &[char], query: &[char], max_edits: usize) -> bool {
         let w = word.len();
         let m = query.len();
-        if w.abs_diff(m) > max_edits {
+        if m > MAX_FUZZY_QUERY_CHARS || w.abs_diff(m) > max_edits {
             return false;
         }
-        let cols = m + 1;
-        if self.curr.len() < cols {
-            self.prev2.resize(cols, 0);
-            self.prev.resize(cols, 0);
-            self.curr.resize(cols, 0);
-        }
-        for (j, slot) in self.prev[..cols].iter_mut().enumerate() {
-            *slot = j;
+        let max_edits_u8 = u8::try_from(max_edits).unwrap_or(u8::MAX);
+        let (mut prev2_idx, mut prev_idx, mut curr_idx) = (0_usize, 1_usize, 2_usize);
+        for (j, slot) in self.rows[prev_idx][..=m].iter_mut().enumerate() {
+            *slot = j as u8;
         }
         for i in 1..=w {
-            self.curr[0] = i;
-            let mut row_min = i;
+            let row_start = u8::try_from(i).unwrap_or(u8::MAX);
+            self.rows[curr_idx][0] = row_start;
+            let mut row_min = row_start;
             let b_curr = word[i - 1];
             for j in 1..=m {
                 let a_curr = query[j - 1];
-                let cost = usize::from(b_curr != a_curr);
-                let mut best = (self.prev[j] + 1)
-                    .min(self.curr[j - 1] + 1)
-                    .min(self.prev[j - 1] + cost);
+                let del = self.rows[prev_idx][j].saturating_add(1);
+                let ins = self.rows[curr_idx][j - 1].saturating_add(1);
+                let sub = self.rows[prev_idx][j - 1].saturating_add(u8::from(b_curr != a_curr));
+                let mut best = del.min(ins).min(sub);
                 if i > 1 && j > 1 && b_curr == query[j - 2] && word[i - 2] == a_curr {
-                    best = best.min(self.prev2[j - 2] + 1);
+                    best = best.min(self.rows[prev2_idx][j - 2].saturating_add(1));
                 }
-                self.curr[j] = best;
+                self.rows[curr_idx][j] = best;
                 row_min = row_min.min(best);
             }
             // Every transition into row i+1 (including transposition from prev) is >= row_min.
-            if row_min > max_edits {
+            if row_min > max_edits_u8 {
                 return false;
             }
-            std::mem::swap(&mut self.prev2, &mut self.prev);
-            std::mem::swap(&mut self.prev, &mut self.curr);
+            (prev2_idx, prev_idx, curr_idx) = (prev_idx, curr_idx, prev2_idx);
         }
-        self.prev[m] <= max_edits
+        self.rows[prev_idx][m] <= max_edits_u8
     }
 }
 
-fn is_stripped_mark(c: char) -> bool {
-    if c.is_ascii() {
+fn within_str_distance(
+    scratch: &mut OsaScratch,
+    word: &str,
+    query: &[char],
+    max_edits: usize,
+) -> bool {
+    let m = query.len();
+    if m > MAX_FUZZY_QUERY_CHARS {
         return false;
     }
-    let mut buf = [0u8; 4];
-    normalized(c.encode_utf8(&mut buf)).is_empty()
+    if word.is_ascii() && word.len().abs_diff(m) > max_edits {
+        return false;
+    }
+    let max_len = m + max_edits;
+    let mut buf = ['\0'; MAX_FUZZY_WORD_CHARS];
+    let mut w = 0;
+    for c in word.chars() {
+        if w >= max_len {
+            return false;
+        }
+        buf[w] = c;
+        w += 1;
+    }
+    scratch.within_distance(&buf[..w], query, max_edits)
 }
 
 fn is_camel_boundary(prev: char, curr: char, next: Option<char>) -> bool {
@@ -134,19 +157,19 @@ fn extract_tokens(raw_name: &str) -> FilenameTokens {
 }
 
 fn is_subsequence(needle: &[char], haystack: &[char]) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
     if needle.len() > haystack.len() {
         return false;
     }
-    let mut i = 0;
+    let mut needle = needle.iter().copied();
+    let Some(mut target) = needle.next() else {
+        return true;
+    };
     for &c in haystack {
-        if c == needle[i] {
-            i += 1;
-            if i == needle.len() {
+        if c == target {
+            let Some(next) = needle.next() else {
                 return true;
-            }
+            };
+            target = next;
         }
     }
     false
@@ -161,36 +184,112 @@ fn max_edits_for_len(m: usize) -> usize {
     }
 }
 
-fn matches_single_token(token: &str, filename: &FilenameTokens, scratch: &mut OsaScratch) -> bool {
-    let query_chars: Vec<char> = token.chars().collect();
-    if query_chars.len() >= 2 && is_subsequence(&query_chars, &filename.initials) {
+/// Precomputes normalized query tokens, character slices, and sub-tokens for fuzzy matching.
+pub(crate) fn parse_tokens(literal: &str) -> Vec<FuzzyToken> {
+    literal
+        .split_whitespace()
+        .filter_map(|raw_word| {
+            let norm = normalized(raw_word);
+            if norm.is_empty() {
+                return None;
+            }
+            let chars: Vec<char> = norm.chars().collect();
+            let extracted = extract_tokens(raw_word);
+            let sub_tokens = if extracted.words.len() >= 2 {
+                extracted
+                    .words
+                    .into_iter()
+                    .map(|word_chars| FuzzySubToken {
+                        norm: word_chars.iter().collect(),
+                        chars: word_chars,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Some(FuzzyToken {
+                norm,
+                chars,
+                sub_tokens,
+            })
+        })
+        .collect()
+}
+
+fn matches_core(
+    norm: &str,
+    chars: &[char],
+    raw_name: &str,
+    norm_name: &str,
+    extracted: &mut Option<FilenameTokens>,
+    scratch: &mut Option<OsaScratch>,
+) -> bool {
+    if norm_name.contains(norm) {
         return true;
     }
-    let m = query_chars.len();
+    let filename = extracted.get_or_insert_with(|| extract_tokens(raw_name));
+    if chars.len() >= 2 && is_subsequence(chars, &filename.initials) {
+        return true;
+    }
+    if filename.words.iter().any(|word| word.as_slice() == chars) {
+        return true;
+    }
+    let m = chars.len();
     let max_edits = max_edits_for_len(m);
     if max_edits == 0 || m > MAX_FUZZY_QUERY_CHARS {
         return false;
     }
-    filename
+    let scratch = scratch.get_or_insert_with(OsaScratch::new);
+    if filename
         .words
         .iter()
-        .any(|word| scratch.within_distance(word, &query_chars, max_edits))
+        .any(|word| scratch.within_distance(word, chars, max_edits))
+    {
+        return true;
+    }
+    norm_name.split_whitespace().any(|word| {
+        within_str_distance(scratch, word, chars, max_edits)
+            || word.rsplit_once('.').is_some_and(|(stem, _)| {
+                !stem.is_empty() && within_str_distance(scratch, stem, chars, max_edits)
+            })
+    })
 }
 
-/// Returns whether every normalized query token matches the filename.
-pub(crate) fn matches_tokens(raw_name: &str, norm_name: &str, tokens: &[String]) -> bool {
+fn matches_token(
+    token: &FuzzyToken,
+    raw_name: &str,
+    norm_name: &str,
+    extracted: &mut Option<FilenameTokens>,
+    scratch: &mut Option<OsaScratch>,
+) -> bool {
+    if matches_core(
+        &token.norm,
+        &token.chars,
+        raw_name,
+        norm_name,
+        extracted,
+        scratch,
+    ) {
+        return true;
+    }
+    !token.sub_tokens.is_empty()
+        && token.sub_tokens.iter().all(|sub| {
+            matches_core(
+                &sub.norm, &sub.chars, raw_name, norm_name, extracted, scratch,
+            )
+        })
+}
+
+/// Returns whether every precomputed fuzzy query token matches the filename.
+pub(crate) fn matches_tokens(raw_name: &str, norm_name: &str, tokens: &[FuzzyToken]) -> bool {
     if tokens.is_empty() {
         return false;
     }
     let mut extracted: Option<FilenameTokens> = None;
-    let mut scratch = OsaScratch::new();
-    tokens.iter().all(|token| {
-        if norm_name.contains(token.as_str()) {
-            return true;
-        }
-        let filename_tokens = extracted.get_or_insert_with(|| extract_tokens(raw_name));
-        matches_single_token(token, filename_tokens, &mut scratch)
-    })
+    let mut scratch: Option<OsaScratch> = None;
+    tokens
+        .iter()
+        .all(|token| matches_token(token, raw_name, norm_name, &mut extracted, &mut scratch))
 }
 
 #[cfg(test)]
@@ -232,11 +331,12 @@ mod tests {
     }
 
     #[test]
-    fn bounded_osa_handles_all_edit_kinds_and_early_exit() {
+    fn bounded_osa_handles_all_edit_kinds_boundary_thresholds_and_early_exit() {
         let mut scratch = OsaScratch::new();
         let word: Vec<char> = "report".chars().collect();
         for (query, max_edits, expected) in [
             ("repotr", 2, true),
+            ("rpeotr", 2, true),
             ("repport", 2, true),
             ("reprt", 2, true),
             ("repart", 2, true),
@@ -249,17 +349,32 @@ mod tests {
                 "{query:?}"
             );
         }
+
+        // Adjacent transposition with max_edits = 1 (ordinary Levenshtein distance is 2).
+        let note: Vec<char> = "note".chars().collect();
+        let noet: Vec<char> = "noet".chars().collect();
+        assert!(scratch.within_distance(&note, &noet, 1));
+
+        // Exact boundary w.abs_diff(m) == max_edits succeeds, > max_edits fails.
+        let notes: Vec<char> = "notes".chars().collect();
+        let nots: Vec<char> = "nots".chars().collect();
+        let not_word: Vec<char> = "not".chars().collect();
+        assert!(scratch.within_distance(&notes, &nots, 1));
+        assert!(!scratch.within_distance(&notes, &not_word, 1));
+
         let diet: Vec<char> = "diet".chars().collect();
         let tide: Vec<char> = "tide".chars().collect();
         assert!(!scratch.within_distance(&diet, &tide, 1));
         assert!(!scratch.within_distance(&diet, &tide, 2));
         assert!(scratch.within_distance(&diet, &tide, 3));
 
-        // 1-char queries do not trigger acronym matching.
-        assert!(!matches_tokens(
-            "Quarterly.pdf",
-            "quarterly.pdf",
-            &["z".to_owned()]
-        ));
+        // Subsequence helper handles empty and multi-char needles cleanly.
+        assert!(is_subsequence(&[], &['a']));
+        assert!(is_subsequence(&['q', 'p'], &['q', 'f', 'r', 'p']));
+        assert!(!is_subsequence(&['q', 'z'], &['q', 'f', 'r', 'p']));
+
+        // 1-char non-matching query returns false.
+        let tokens = parse_tokens("z");
+        assert!(!matches_tokens("Quarterly.pdf", "quarterly.pdf", &tokens));
     }
 }

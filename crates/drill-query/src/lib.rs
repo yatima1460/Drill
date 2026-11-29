@@ -8,7 +8,7 @@ use normalization::normalized;
 
 enum Tokens {
     Plain(Vec<String>),
-    Fuzzy(Vec<String>),
+    Fuzzy(Vec<fuzzy::FuzzyToken>),
 }
 
 enum Matcher {
@@ -59,11 +59,10 @@ impl SearchQuery {
         #[cfg(any(windows, test, feature = "windows-lookups"))]
         let literal_exe = (fuzzy.is_none() && filename.ends_with(".exe") && literal != filename)
             .then(|| literal.to_owned());
-        let words: Vec<String> = filename.split_whitespace().map(str::to_owned).collect();
         let tokens = if fuzzy.is_some() {
-            Tokens::Fuzzy(words)
+            Tokens::Fuzzy(fuzzy::parse_tokens(literal))
         } else {
-            Tokens::Plain(words)
+            Tokens::Plain(filename.split_whitespace().map(str::to_owned).collect())
         };
         Self(Matcher::Text {
             filename,
@@ -205,6 +204,12 @@ mod tests {
         assert!(matches("Project Nôtés.txt", "fuzzy: project  notes"));
         assert!(!matches("Project Notes.txt", "fuzzy:unrelated"));
         assert!(!matches("diet", "fuzzy:tide"));
+        assert!(!matches("ac", "fuzzy:ab"));
+        assert!(!matches("note.txt", "fuzzy:nxxe"));
+        assert!(matches("note.txt", "fuzzy:noet"));
+        assert!(matches("notes.txt", "fuzzy:nots"));
+        assert!(matches("report.pdf", "fuzzy:rpeotr"));
+        assert!(!matches("report.pdf", "fuzzy:repxyz"));
         assert!(matches(
             "quarterly_financial_report_2026.pdf",
             "fuzzy:report"
@@ -218,6 +223,24 @@ mod tests {
         assert!(matches("Project_Notes_v2.txt", "fuzzy:projeect"));
         assert!(matches("Project_Notes_v2.txt", "fuzzy:projct"));
 
+        // Boundary-spanning queries (extensions, dotfiles, separators, CamelCase, punctuation).
+        assert!(matches("Cargo.toml", "fuzzy:Crago.toml"));
+        assert!(matches("readme.md", "fuzzy:readem.md"));
+        assert!(matches("report.pdf", "fuzzy:repotr.pdf"));
+        assert!(matches("notepad.exe", "fuzzy:notepda.exe"));
+        assert!(matches(".env", "fuzzy:.evn"));
+        assert!(matches("project_notes.txt", "fuzzy:project_notex"));
+        assert!(matches("quarterly_report.pdf", "fuzzy:quarterly_repotr"));
+        assert!(matches("QuarterlyReport.pdf", "fuzzy:QuarterlyRepotr"));
+        assert!(matches("QuarterlyReport.pdf", "fuzzy:quarterlyrepotr"));
+        assert!(matches("c++_guide.md", "fuzzy:c++"));
+        assert!(!matches("c_guide.md", "fuzzy:c++"));
+        assert!(!matches("notes.txt", "fuzzy:---"));
+        assert!(matches("a---b.txt", "fuzzy:---"));
+
+        // Greek final sigma matches across CamelCase word boundaries.
+        assert!(matches("ΟΣTest.txt", "fuzzy:ος"));
+
         let long_name = "a".repeat(255);
         assert!(!matches(&long_name, &format!("fuzzy:{}", "b".repeat(255))));
         assert!(matches(&long_name, &format!("fuzzy:{}", "a".repeat(200))));
@@ -227,6 +250,10 @@ mod tests {
         let word64 = format!("{}ab", "x".repeat(62));
         let transposed64 = format!("{}ba", "x".repeat(62));
         assert!(matches(&word64, &format!("fuzzy:{transposed64}")));
+        let word65 = format!("{}a", "x".repeat(64));
+        let query65 = format!("{}b", "x".repeat(64));
+        assert!(!matches(&word65, &format!("fuzzy:{query65}")));
+        assert!(matches(&word65, &format!("fuzzy:{word65}")));
     }
     #[test]
     fn wildcard_and_regex_queries_match_filenames() {
