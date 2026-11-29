@@ -1,5 +1,3 @@
-#![forbid(unsafe_code)]
-
 use std::path::Path;
 
 /// Returns whether a canonicalized path resides on an external, removable, or network mount.
@@ -33,32 +31,6 @@ pub(crate) fn is_external_unix_path(path: &Path, macos: bool) -> bool {
 }
 
 #[cfg(test)]
-pub(crate) fn is_external_windows_path(text: &str) -> bool {
-    let normalized = text.replace('/', "\\");
-    if let Some(rest) = normalized
-        .strip_prefix(r"\\?\UNC\")
-        .or_else(|| normalized.strip_prefix(r"\\?\unc\"))
-    {
-        return has_server_and_share(rest);
-    }
-    if normalized.starts_with(r"\\?\") || normalized.starts_with(r"\\.\") {
-        return false;
-    }
-    normalized
-        .strip_prefix(r"\\")
-        .is_some_and(has_server_and_share)
-}
-
-#[cfg(test)]
-fn has_server_and_share(rest: &str) -> bool {
-    let Some((server, after_server)) = rest.split_once('\\') else {
-        return false;
-    };
-    let share = after_server.split('\\').next().unwrap_or("");
-    !server.is_empty() && !share.is_empty()
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -75,32 +47,28 @@ mod tests {
         assert!(!is_external_unix_path(Path::new("/Volumes/"), true));
         assert!(!is_external_unix_path(Path::new("/Volumes2/Backup"), true));
         assert!(!is_external_unix_path(Path::new("/Users/example"), true));
+        assert!(!is_external_unix_path(
+            Path::new("/System/Volumes/Data"),
+            true
+        ));
 
         // Linux / other Unix
+        assert!(is_external_unix_path(Path::new("/media"), false));
         assert!(is_external_unix_path(Path::new("/media/user/usb"), false));
+        assert!(is_external_unix_path(Path::new("/run/media"), false));
         assert!(is_external_unix_path(
             Path::new("/run/media/user/disk"),
             false
         ));
+        assert!(is_external_unix_path(Path::new("/mnt"), false));
         assert!(is_external_unix_path(Path::new("/mnt/nas"), false));
+        assert!(is_external_unix_path(Path::new("/net"), false));
         assert!(is_external_unix_path(Path::new("/net/filer/share"), false));
+        assert!(!is_external_unix_path(Path::new("/run"), false));
+        assert!(!is_external_unix_path(Path::new("/run/media2/disk"), false));
         assert!(!is_external_unix_path(Path::new("/mnt2/local"), false));
         assert!(!is_external_unix_path(Path::new("/home/user"), false));
         assert!(!is_external_unix_path(Path::new("/Volumes/Backup"), false));
-    }
-
-    #[test]
-    fn windows_unc_paths_are_detected_without_false_positives() {
-        assert!(is_external_windows_path(r"\\server\share\dir"));
-        assert!(is_external_windows_path(r"\\server\share"));
-        assert!(is_external_windows_path(r"\\?\UNC\server\share\dir"));
-        assert!(is_external_windows_path(r"\\?\unc\server\share"));
-        assert!(!is_external_windows_path(r"C:\Users"));
-        assert!(!is_external_windows_path(r"\\?\C:\Users"));
-        assert!(!is_external_windows_path(r"\\.\pipe\drill"));
-        assert!(!is_external_windows_path(r"\\server"));
-        assert!(!is_external_windows_path(r"\\server\"));
-        assert!(!is_external_windows_path(r"\\\share"));
     }
 
     #[cfg(windows)]

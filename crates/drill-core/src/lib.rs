@@ -354,6 +354,12 @@ fn wait_while_paused(paused: &AtomicBool, cancel: &AtomicBool, work: &(Mutex<Wor
     }
 }
 
+struct SearchConfig {
+    priority_context: Arc<priority::PriorityContext>,
+    worker_count: usize,
+    is_external_mount: fn(&Path) -> bool,
+}
+
 pub struct Search {
     receiver: mpsc::Receiver<(MatchKind, Entry)>,
     paused: Arc<AtomicBool>,
@@ -403,49 +409,33 @@ impl Search {
         let worker_count = thread::available_parallelism()
             .map_or(4, |v| v.get())
             .clamp(1, 16);
-        Self::start_with_context(
+        Self::start_with_config(
             query,
             roots,
             startup_cancel,
             filter,
             previews,
-            Arc::new(priority::PriorityContext::from_env()),
-            worker_count,
+            SearchConfig {
+                priority_context: Arc::new(priority::PriorityContext::from_env()),
+                worker_count,
+                is_external_mount: mount::is_external_mount,
+            },
         )
     }
 
-    fn start_with_context(
+    fn start_with_config(
         query: SearchQuery,
         roots: Vec<PathBuf>,
         startup_cancel: Arc<AtomicBool>,
         filter: FileFilter,
         previews: Option<Arc<Mutex<PreviewPaths>>>,
-        priority_context: Arc<priority::PriorityContext>,
-        worker_count: usize,
+        config: SearchConfig,
     ) -> Self {
-        Self::start_with_context_and_mount(
-            query,
-            roots,
-            startup_cancel,
-            filter,
-            previews,
+        let SearchConfig {
             priority_context,
             worker_count,
-            mount::is_external_mount,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn start_with_context_and_mount(
-        query: SearchQuery,
-        roots: Vec<PathBuf>,
-        startup_cancel: Arc<AtomicBool>,
-        filter: FileFilter,
-        previews: Option<Arc<Mutex<PreviewPaths>>>,
-        priority_context: Arc<priority::PriorityContext>,
-        worker_count: usize,
-        is_external_mount: fn(&Path) -> bool,
-    ) -> Self {
+            is_external_mount,
+        } = config;
         let roots = if query.error().is_some() {
             Vec::new()
         } else {
@@ -816,14 +806,17 @@ mod tests {
             &[],
             priority::PlatformPolicy::current(),
         ));
-        let names = collect_names(&Search::start_with_context(
+        let names = collect_names(&Search::start_with_config(
             SearchQuery::parse("needle"),
             vec![root.join("Desktop"), root.join("projects")],
             Arc::new(AtomicBool::new(false)),
             FileFilter::All,
             None,
-            ctx,
-            1,
+            SearchConfig {
+                priority_context: ctx,
+                worker_count: 1,
+                is_external_mount: mount::is_external_mount,
+            },
         ));
         assert_eq!(
             names,
@@ -893,15 +886,17 @@ mod tests {
         let worker_count = thread::available_parallelism()
             .map_or(4, |v| v.get())
             .clamp(1, 16);
-        Search::start_with_context_and_mount(
+        Search::start_with_config(
             SearchQuery::parse("match"),
             vec![root.to_path_buf()],
             Arc::new(AtomicBool::new(false)),
             FileFilter::All,
             None,
-            Arc::new(priority::PriorityContext::from_env()),
-            worker_count,
-            path_has_external_marker,
+            SearchConfig {
+                priority_context: Arc::new(priority::PriorityContext::from_env()),
+                worker_count,
+                is_external_mount: path_has_external_marker,
+            },
         )
     }
 
