@@ -60,7 +60,7 @@ impl SearchQuery {
         let literal_exe = (fuzzy.is_none() && filename.ends_with(".exe") && literal != filename)
             .then(|| literal.to_owned());
         let tokens = if fuzzy.is_some() {
-            Tokens::Fuzzy(fuzzy::parse_tokens(literal))
+            Tokens::Fuzzy(fuzzy::parse_tokens(&filename))
         } else {
             Tokens::Plain(filename.split_whitespace().map(str::to_owned).collect())
         };
@@ -166,7 +166,7 @@ impl SearchQuery {
         if !matched {
             return None;
         }
-        if !filename.is_empty() && name.starts_with(filename.as_str()) {
+        if !filename.is_empty() && norm_name.starts_with(filename.as_str()) {
             Some(MatchKind::Prefix)
         } else {
             Some(MatchKind::Partial)
@@ -233,6 +233,10 @@ mod tests {
         assert!(matches("quarterly_report.pdf", "fuzzy:quarterly_repotr"));
         assert!(matches("QuarterlyReport.pdf", "fuzzy:QuarterlyRepotr"));
         assert!(matches("QuarterlyReport.pdf", "fuzzy:quarterlyrepotr"));
+        assert_eq!(
+            matches("report_very_long_notes.txt", "fuzzy:ReportNotes"),
+            matches("report_very_long_notes.txt", "fuzzy:reportnotes")
+        );
         assert!(matches("c++_guide.md", "fuzzy:c++"));
         assert!(!matches("c_guide.md", "fuzzy:c++"));
         assert!(!matches("notes.txt", "fuzzy:---"));

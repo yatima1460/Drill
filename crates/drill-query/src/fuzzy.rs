@@ -184,34 +184,35 @@ fn max_edits_for_len(m: usize) -> usize {
     }
 }
 
-/// Precomputes normalized query tokens, character slices, and sub-tokens for fuzzy matching.
-pub(crate) fn parse_tokens(literal: &str) -> Vec<FuzzyToken> {
-    literal
+/// Precomputes normalized query tokens, character slices, and separator sub-tokens for fuzzy matching.
+///
+/// Sub-tokens split strictly on non-alphanumeric separators of the already-normalized query so
+/// fuzzy matching remains invariant under query casing changes.
+pub(crate) fn parse_tokens(norm_query: &str) -> Vec<FuzzyToken> {
+    norm_query
         .split_whitespace()
-        .filter_map(|raw_word| {
-            let norm = normalized(raw_word);
-            if norm.is_empty() {
-                return None;
-            }
-            let chars: Vec<char> = norm.chars().collect();
-            let extracted = extract_tokens(raw_word);
-            let sub_tokens = if extracted.words.len() >= 2 {
-                extracted
-                    .words
+        .map(|norm_word| {
+            let chars: Vec<char> = norm_word.chars().collect();
+            let parts: Vec<&str> = norm_word
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|part| !part.is_empty())
+                .collect();
+            let sub_tokens = if parts.len() >= 2 {
+                parts
                     .into_iter()
-                    .map(|word_chars| FuzzySubToken {
-                        norm: word_chars.iter().collect(),
-                        chars: word_chars,
+                    .map(|part| FuzzySubToken {
+                        norm: part.to_owned(),
+                        chars: part.chars().collect(),
                     })
                     .collect()
             } else {
                 Vec::new()
             };
-            Some(FuzzyToken {
-                norm,
+            FuzzyToken {
+                norm: norm_word.to_owned(),
                 chars,
                 sub_tokens,
-            })
+            }
         })
         .collect()
 }
