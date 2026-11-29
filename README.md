@@ -19,11 +19,11 @@ Very fast file searcher without indexing
 
 ## TL;DR: What is this
 
-- Multithreaded
-- Use as much RAM as possible for caching stuff
-- Heuristics to prioritize more important folders
-- **Intended for desktop users**, no obscure Linux files and system files scans
-- Betting on the future: being tested only for SSDs/M.2 or fast RAID arrays
+- Bounded multithreaded worker pool walking prioritized roots concurrently
+- No background index; relies on the OS filesystem cache instead of holding a multi-gigabyte in-app cache
+- Priority-guided breadth-first search favoring shallow, visible desktop folders before hidden/system directories
+- **Intended for desktop users**: starts from common desktop folders and defers hidden and system paths
+- Designed for modern SSDs and NVMe storage; streams matching results live while scanning
 
 
 ![](docs/screenshot.png)
@@ -56,20 +56,15 @@ The former Python implementation remains available in Git history.
 
 ## What is this in detail
 
-I was stressed on Linux because I couldn't find the files I needed, file searchers based on system indexing (updatedb) are prone to breaking and hard to configure for the average user, so did an all nighter and started this.
+I was stressed on Linux because I couldn't find the files I needed; file searchers based on system indexing (`updatedb`) can be brittle and hard to configure for the average user, so I pulled an all-nighter and started Drill.
 
-Drill is a modern file searcher for Linux that tries to fix the old problem of slow searching and indexing.
-Nowadays even some SSDs are used for storage and every PC has nearly a minimum of 8GB of RAM and quad-core;
-knowing this it's time to design a future-proof file searcher that doesn't care about weak systems and uses the full multithreaded power in a clever way to find your files in the fastest possible way.
+Drill is a cross-platform desktop file searcher for macOS, Windows, and Linux that searches without a background indexing daemon, designed for modern multi-core systems with SSD/NVMe storage.
 
-* Heuristics:
-The first change was the algorithm, a lot of file searchers use depth-first algorithms, this is a very stupid choice and everyone that implemented it is a moron, why? 
-You see, normal humans don't create nested folders too much and you will probably get lost inside "black hole folders" or artificial archives (created by software); a breadth-first algorithm that scans your hard disks by depth has a higher chance to find the files you need.
-Second change is excluding some obvious folders while crawling like `Windows` and `node_modules`, the average user doesn't care about .dlls and all the system files, and generally even devs too don't care, and if you need to find a system file you already know what you are doing and you should not use a UI tool.
+* **Priority-guided breadth-first search**: Many file searchers use depth-first traversal, which can get bogged down inside deeply nested archives or generated folders. Drill uses a priority-guided breadth-first search across platform roots (`Desktop`, `Documents`, `Downloads`, applications, and mounted volumes/drives). Directory priority favors dictionary-word names, visible folders over hidden directories (such as `.git` or dotfiles) and system trees (such as `/System`, `/usr`, `C:\Windows`, or `C:\ProgramData`), shallower depths, shorter paths, and recently modified directories, while still reaching deferred paths as the scan continues.
 
-* Clever multithreading: The second change is clever multithreading, I've never seen a file searcher that starts a thread *per disk* and it's 2019. The limitation for file searchers is 99% of the time just the disk speed, not the CPU or RAM, then why everyone just scans the disks sequentially????
+* **Bounded multithreading**: Drill runs a bounded multithreaded worker pool (scaled to available CPU parallelism, capped at 16 threads) pulling from a shared priority queue of discovered directories. Workers walk prioritized roots concurrently and deduplicate canonical paths across overlapping roots.
 
-* Use your goddamn RAM: The third change is caching everything, I don't care about your RAM, I will use even 8GB of your RAM if this provides me a faster way to find your files, unused RAM is wasted RAM, even truer the more time passes.
+* **OS filesystem cache**: Drill maintains no background index and does not hold a multi-gigabyte in-app cache in memory. After an initial cold walk, repeated queries benefit directly from the operating system's filesystem and dentry cache while streaming matches live to the UI.
 
 # Contributing
 Read the Issues and check the labels for high priority ones
