@@ -1,36 +1,14 @@
 #![forbid(unsafe_code)]
 //! Parse search queries and classify filenames independently of filesystem traversal.
 
+mod fuzzy;
 mod glob;
 mod normalization;
 use normalization::normalized;
 
-// Ratcliff/Obershelp matching, as used by Python's difflib.SequenceMatcher.
-fn matching_chars(a: &[char], b: &[char]) -> usize {
-    let mut best = (0, 0, 0);
-    for i in 0..a.len() {
-        for j in 0..b.len() {
-            let mut n = 0;
-            while i + n < a.len() && j + n < b.len() && a[i + n] == b[j + n] {
-                n += 1;
-            }
-            if n > best.2 {
-                best = (i, j, n);
-            }
-        }
-    }
-    if best.2 == 0 {
-        0
-    } else {
-        best.2
-            + matching_chars(&a[..best.0], &b[..best.1])
-            + matching_chars(&a[best.0 + best.2..], &b[best.1 + best.2..])
-    }
-}
-
 enum Tokens {
     Plain(Vec<String>),
-    Fuzzy(Vec<Vec<char>>),
+    Fuzzy(Vec<fuzzy::FuzzyToken>),
 }
 
 enum Matcher {
@@ -81,11 +59,10 @@ impl SearchQuery {
         #[cfg(any(windows, test, feature = "windows-lookups"))]
         let literal_exe = (fuzzy.is_none() && filename.ends_with(".exe") && literal != filename)
             .then(|| literal.to_owned());
-        let words = filename.split_whitespace();
         let tokens = if fuzzy.is_some() {
-            Tokens::Fuzzy(words.map(|word| word.chars().collect()).collect())
+            Tokens::Fuzzy(fuzzy::parse_tokens(&filename))
         } else {
-            Tokens::Plain(words.map(str::to_owned).collect())
+            Tokens::Plain(filename.split_whitespace().map(str::to_owned).collect())
         };
         Self(Matcher::Text {
             filename,
@@ -178,29 +155,18 @@ impl SearchQuery {
                 filename, tokens, ..
             } => (filename, tokens),
         };
-        let name = normalized(name);
-        if !filename.is_empty() && name == *filename {
+        let norm_name = normalized(name);
+        if !filename.is_empty() && norm_name == *filename {
             return Some(MatchKind::Exact);
         }
         let matched = match tokens {
-            Tokens::Plain(tokens) => tokens.iter().all(|token| name.contains(token)),
-            Tokens::Fuzzy(tokens) => {
-                let words: Vec<Vec<char>> = name
-                    .split_whitespace()
-                    .map(|word| word.chars().collect())
-                    .collect();
-                !tokens.is_empty()
-                    && tokens.iter().all(|token| {
-                        words
-                            .iter()
-                            .any(|word| 4 * matching_chars(word, token) >= token.len() + word.len())
-                    })
-            }
+            Tokens::Plain(tokens) => tokens.iter().all(|token| norm_name.contains(token)),
+            Tokens::Fuzzy(tokens) => fuzzy::matches_tokens(name, &norm_name, tokens),
         };
         if !matched {
             return None;
         }
-        if !filename.is_empty() && name.starts_with(filename.as_str()) {
+        if !filename.is_empty() && norm_name.starts_with(filename.as_str()) {
             Some(MatchKind::Prefix)
         } else {
             Some(MatchKind::Partial)
@@ -235,8 +201,63 @@ mod tests {
         assert!(matches("Project Nôtés.txt", "project notes"));
         assert!(!matches("Project Notes.txt", "projecx notes"));
         assert!(matches("Project Notes.txt", "fuzzy:projecx notes"));
+        assert!(matches("Project Nôtés.txt", "fuzzy: project  notes"));
         assert!(!matches("Project Notes.txt", "fuzzy:unrelated"));
-        assert!(matches("diet", "fuzzy:tide"));
+        assert!(!matches("diet", "fuzzy:tide"));
+        assert!(!matches("ac", "fuzzy:ab"));
+        assert!(!matches("note.txt", "fuzzy:nxxe"));
+        assert!(matches("note.txt", "fuzzy:noet"));
+        assert!(matches("notes.txt", "fuzzy:nots"));
+        assert!(matches("report.pdf", "fuzzy:rpeotr"));
+        assert!(!matches("report.pdf", "fuzzy:repxyz"));
+        assert!(matches(
+            "quarterly_financial_report_2026.pdf",
+            "fuzzy:report"
+        ));
+        assert!(matches("notes_backup.txt", "fuzzy:note"));
+        assert!(matches("quarterly_report.pdf", "fuzzy:repotr"));
+        assert!(matches("QuarterlyFinancialReport.pdf", "fuzzy:qfr"));
+        assert!(matches("Project_Notes.txt", "fuzzy:pn"));
+        assert!(matches("XMLHttpRequest.ts", "fuzzy:http"));
+        assert!(matches("Project_Notes_v2.txt", "fuzzy:projecx notes"));
+        assert!(matches("Project_Notes_v2.txt", "fuzzy:projeect"));
+        assert!(matches("Project_Notes_v2.txt", "fuzzy:projct"));
+
+        // Boundary-spanning queries (extensions, dotfiles, separators, CamelCase, punctuation).
+        assert!(matches("Cargo.toml", "fuzzy:Crago.toml"));
+        assert!(matches("readme.md", "fuzzy:readem.md"));
+        assert!(matches("report.pdf", "fuzzy:repotr.pdf"));
+        assert!(matches("notepad.exe", "fuzzy:notepda.exe"));
+        assert!(matches(".env", "fuzzy:.evn"));
+        assert!(matches("project_notes.txt", "fuzzy:project_notex"));
+        assert!(matches("quarterly_report.pdf", "fuzzy:quarterly_repotr"));
+        assert!(matches("QuarterlyReport.pdf", "fuzzy:QuarterlyRepotr"));
+        assert!(matches("QuarterlyReport.pdf", "fuzzy:quarterlyrepotr"));
+        assert_eq!(
+            matches("report_very_long_notes.txt", "fuzzy:ReportNotes"),
+            matches("report_very_long_notes.txt", "fuzzy:reportnotes")
+        );
+        assert!(matches("c++_guide.md", "fuzzy:c++"));
+        assert!(!matches("c_guide.md", "fuzzy:c++"));
+        assert!(!matches("notes.txt", "fuzzy:---"));
+        assert!(matches("a---b.txt", "fuzzy:---"));
+
+        // Greek final sigma matches across CamelCase word boundaries.
+        assert!(matches("ΟΣTest.txt", "fuzzy:ος"));
+
+        let long_name = "a".repeat(255);
+        assert!(!matches(&long_name, &format!("fuzzy:{}", "b".repeat(255))));
+        assert!(matches(&long_name, &format!("fuzzy:{}", "a".repeat(200))));
+        let long_camel = "Abcdef".repeat(42) + "Xyz";
+        assert_eq!(long_camel.len(), 255);
+        assert!(!matches(&long_camel, &format!("fuzzy:{}", "z".repeat(64))));
+        let word64 = format!("{}ab", "x".repeat(62));
+        let transposed64 = format!("{}ba", "x".repeat(62));
+        assert!(matches(&word64, &format!("fuzzy:{transposed64}")));
+        let word65 = format!("{}a", "x".repeat(64));
+        let query65 = format!("{}b", "x".repeat(64));
+        assert!(!matches(&word65, &format!("fuzzy:{query65}")));
+        assert!(matches(&word65, &format!("fuzzy:{word65}")));
     }
     #[test]
     fn wildcard_and_regex_queries_match_filenames() {
