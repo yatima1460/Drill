@@ -452,6 +452,11 @@ impl Search {
             if startup_cancel.load(Ordering::Relaxed) {
                 break;
             }
+            let path = if query.matches_path() && path.is_relative() {
+                std::path::absolute(&path).unwrap_or(path)
+            } else {
+                path
+            };
             let Ok(canonical) = fs::canonicalize(&path) else {
                 continue;
             };
@@ -1313,6 +1318,21 @@ mod tests {
                 other_report,
                 nested_report,
             ])
+        );
+    }
+
+    #[test]
+    fn rooted_globs_match_under_relative_search_roots() {
+        let directory = super::test_directory::private_temp_dir_in(Path::new("."));
+        let file = directory.path().join("drill-glob-report.txt");
+        fs::write(&file, []).unwrap();
+        assert_eq!(
+            collect_sorted_paths(
+                "glob:/**/drill-glob-report.txt",
+                directory.path(),
+                FileFilter::All
+            ),
+            [(MatchKind::Partial, std::path::absolute(file).unwrap())]
         );
     }
 
