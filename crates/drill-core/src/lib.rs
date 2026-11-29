@@ -411,7 +411,8 @@ impl Search {
                         if !accepted {
                             continue;
                         }
-                        let name = item.file_name().to_string_lossy().into_owned();
+                        let file_name = item.file_name();
+                        let name = file_name.to_string_lossy();
                         let rank = if filter != FileFilter::All
                             && path
                                 .file_stem()
@@ -419,7 +420,7 @@ impl Search {
                         {
                             Some(MatchKind::Exact)
                         } else if query.matches_path() {
-                            query.classify(&path.to_string_lossy())
+                            query.classify_path(&path.to_string_lossy())
                         } else {
                             query.classify(&name)
                         };
@@ -434,7 +435,7 @@ impl Search {
                             let metadata = item.metadata().ok();
                             let entry = Entry {
                                 path,
-                                name,
+                                name: name.into_owned(),
                                 size: metadata.as_ref().map(|m| m.len()),
                                 modified: metadata.and_then(|m| m.modified().ok()),
                                 is_dir: kind.is_dir(),
@@ -655,45 +656,119 @@ mod tests {
         assert!(names.contains(&"needle-folder".to_string()));
     }
 
+    fn collect_sorted_paths(
+        query: &str,
+        root: &Path,
+        filter: FileFilter,
+    ) -> Vec<(MatchKind, PathBuf)> {
+        let search = Search::start_filtered(
+            SearchQuery::parse(query),
+            vec![root.to_path_buf()],
+            Arc::new(AtomicBool::new(false)),
+            filter,
+        );
+        let mut found = Vec::new();
+        loop {
+            match search
+                .receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+            {
+                Ok((kind, entry)) => found.push((kind, entry.path)),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("{query:?} did not complete within five seconds")
+                }
+            }
+        }
+        found.sort_by(|a, b| a.1.cmp(&b.1));
+        found
+    }
+
     #[test]
     fn path_aware_globs_match_full_paths_while_filename_globs_match_names() {
         let directory = private_temp_dir();
         let root = directory.path();
         let docs_report = root.join("docs/report.txt");
+        let docs_old_report = root.join("docs/old-report.txt");
+        let mydocs_report = root.join("mydocs/report.txt");
         let other_report = root.join("other/report.txt");
         let nested_report = root.join("docs/nested/report.txt");
-        for path in [&docs_report, &other_report, &nested_report] {
+        for path in [
+            &docs_report,
+            &docs_old_report,
+            &mydocs_report,
+            &other_report,
+            &nested_report,
+        ] {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "x").unwrap();
         }
-        let collect = |query: &str| {
-            let search = Search::start(query.into(), vec![root.to_path_buf()]);
-            let mut found = Vec::new();
-            loop {
-                match search
-                    .receiver
-                    .recv_timeout(std::time::Duration::from_secs(5))
-                {
-                    Ok((_, entry)) => found.push(entry.path),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        panic!("{query:?} did not complete within five seconds")
-                    }
-                }
-            }
-            found.sort();
-            found
+        let paths = |query: &str| -> Vec<PathBuf> {
+            collect_sorted_paths(query, root, FileFilter::All)
+                .into_iter()
+                .map(|(_, path)| path)
+                .collect()
+        };
+        let sorted = |mut items: Vec<PathBuf>| {
+            items.sort();
+            items
         };
 
+        assert_eq!(paths("glob:**/docs/report.txt"), vec![docs_report.clone()]);
+        assert_eq!(paths("glob:docs/report.txt"), vec![docs_report.clone()]);
         assert_eq!(
-            collect("glob:**/docs/report.txt"),
-            vec![docs_report.clone()]
+            paths("docs/*.txt"),
+            sorted(vec![docs_report.clone(), docs_old_report.clone()])
         );
-        let mut expected_nested = vec![docs_report.clone(), nested_report.clone()];
-        expected_nested.sort();
-        assert_eq!(collect("glob:**/docs/**/report.txt"), expected_nested);
-        let mut expected_all = vec![docs_report, other_report, nested_report];
-        expected_all.sort();
-        assert_eq!(collect("*.txt"), expected_all);
+        assert_eq!(
+            paths("glob:**/docs/**/report.txt"),
+            sorted(vec![docs_report.clone(), nested_report.clone()])
+        );
+        assert_eq!(
+            paths("*.txt"),
+            sorted(vec![
+                docs_report.clone(),
+                docs_old_report,
+                mydocs_report.clone(),
+                other_report.clone(),
+                nested_report.clone(),
+            ])
+        );
+        if !cfg!(windows) {
+            assert_eq!(paths("glob:/**/docs/report.txt"), vec![docs_report.clone()]);
+            assert_eq!(
+                paths("glob:/**/report.txt"),
+                sorted(vec![
+                    docs_report,
+                    mydocs_report,
+                    other_report,
+                    nested_report,
+                ])
+            );
+        }
+    }
+
+    #[test]
+    fn app_filters_support_path_aware_globs() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        let apps_bundle = root.join("apps/Real.APP");
+        let other_bundle = root.join("other/Skip.APP");
+        for bundle in [&apps_bundle, &other_bundle] {
+            fs::create_dir_all(bundle.join("Contents")).unwrap();
+        }
+        let apps_exe = root.join("apps/Real.EXE");
+        let other_exe = root.join("other/Skip.EXE");
+        for exe in [&apps_exe, &other_exe] {
+            fs::write(exe, []).unwrap();
+        }
+        assert_eq!(
+            collect_sorted_paths("apps/*.app", root, FileFilter::MacBundles),
+            vec![(MatchKind::Partial, apps_bundle)]
+        );
+        assert_eq!(
+            collect_sorted_paths("glob:**/apps/*.exe", root, FileFilter::WindowsExecutables),
+            vec![(MatchKind::Partial, apps_exe)]
+        );
     }
 }

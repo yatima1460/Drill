@@ -1,4 +1,4 @@
-//! Filename glob syntax compiled to an anchored Rust regular expression.
+//! Filename and path glob syntax compiled to an anchored Rust regular expression.
 
 use std::collections::VecDeque;
 
@@ -18,7 +18,12 @@ type Error = &'static str;
 
 pub(super) struct CompiledGlob {
     pub(super) regex: Regex,
+    pub(super) path_regex: Option<Regex>,
     pub(super) matches_path: bool,
+}
+
+fn compile_regex(expression: &str) -> Result<Regex, Error> {
+    Regex::new(expression).map_err(|_| "pattern is too large to compile")
 }
 
 pub(super) fn compile(pattern: &str) -> Result<CompiledGlob, Error> {
@@ -52,12 +57,15 @@ pub(super) fn compile(pattern: &str) -> Result<CompiledGlob, Error> {
     .sequence("", 0)?;
     validate(&tokens)?;
     let matches_path = has_path_boundary(&tokens);
-    let mut expression = String::from(r"\A");
-    encode(&tokens, &mut expression, None);
-    expression.push_str(r"\z");
-    let regex = Regex::new(&expression).map_err(|_| "pattern is too large to compile")?;
+    let mut body = String::new();
+    encode(&tokens, &mut body, None);
+    let regex = compile_regex(&format!(r"\A{body}\z"))?;
+    let path_regex = (matches_path && !is_rooted(&tokens))
+        .then(|| compile_regex(&format!(r"\A(?:.*[{SEPARATORS}])?{body}\z")))
+        .transpose()?;
     Ok(CompiledGlob {
         regex,
+        path_regex,
         matches_path,
     })
 }
@@ -329,6 +337,14 @@ fn has_path_boundary(tokens: &[Token]) -> bool {
     })
 }
 
+fn is_rooted(tokens: &[Token]) -> bool {
+    tokens.first().is_some_and(|token| {
+        token.edge_matches(true, |t| {
+            matches!(t, Token::Separator | Token::Tree { rooted: true })
+        })
+    })
+}
+
 fn branch_edge(branch: &[Token], start: bool) -> Option<&Token> {
     if start {
         branch.first()
@@ -473,10 +489,14 @@ fn encode(tokens: &[Token], out: &mut String, outer: Option<(bool, bool)>) {
                 let outer_first = outer.is_none_or(|(first, _)| first);
                 let outer_last = outer.is_none_or(|(_, last)| last);
                 if first && last {
-                    out.push_str(".*");
+                    if *rooted {
+                        write!(out, "[{SEPARATORS}].*").unwrap();
+                    } else {
+                        out.push_str(".*");
+                    }
                 } else if first && outer_first {
                     if *rooted {
-                        write!(out, "[{SEPARATORS}].*[{SEPARATORS}]?").unwrap();
+                        write!(out, "[{SEPARATORS}](?:.*[{SEPARATORS}])?").unwrap();
                     } else {
                         write!(out, "(?:[{SEPARATORS}]?|.*[{SEPARATORS}])").unwrap();
                     }
