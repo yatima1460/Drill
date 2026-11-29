@@ -8,3 +8,6 @@
 ~/Music
 /usr/bin
 /usr/local/bin
+/run/media/%USER%/*
+/media/%USER%/*
+/mnt/*

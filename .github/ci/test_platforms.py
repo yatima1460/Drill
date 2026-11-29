@@ -91,8 +91,8 @@ class PlatformRouting(unittest.TestCase):
 
     def test_shared_search_and_native_desktop_model_routing(self):
         for path in ["crates/drill-query/src/lib.rs", "crates/drill-core/src/lib.rs",
-                     "crates/drill-icons/src/lib.rs", "src/assets/exe-icon.wasm",
-                     "src/assets/appimage-icon.wasm", "src/assets/wordsalpha.txt"]:
+                     "crates/drill-core/src/priority.rs", "crates/drill-icons/src/lib.rs",
+                     "src/assets/exe-icon.wasm", "src/assets/appimage-icon.wasm"]:
             self.assertEqual(select([path], "pull_request"), (ALL, False), path)
         for path in ["crates/drill-desktop/src/result_order.rs", "crates/drill-desktop/src/search.rs"]:
             self.assertEqual(select([path], "pull_request"), (DESKTOP, False), path)

@@ -9,18 +9,30 @@ const RANGES: &[[u8; 12]] = {
 };
 const REPLACEMENTS: &str = include_str!("normalization/replacements.bin");
 
-pub(crate) fn normalized(text: &str) -> Cow<'_, str> {
-    let mut has_upper = false;
-    let mut all_ascii = true;
-    for &b in text.as_bytes() {
-        if !b.is_ascii() {
-            all_ascii = false;
-            break;
-        }
-        has_upper |= b.is_ascii_uppercase();
+fn lookup_replacement(point: u32) -> Option<(usize, usize)> {
+    let i = RANGES.partition_point(|r| u32::from_le_bytes(r[4..8].try_into().unwrap()) < point);
+    let r = RANGES
+        .get(i)
+        .filter(|r| u32::from_le_bytes(r[..4].try_into().unwrap()) <= point)?;
+    let offset = usize::from(u16::from_le_bytes(r[8..10].try_into().unwrap()));
+    let len = usize::from(u16::from_le_bytes(r[10..12].try_into().unwrap()));
+    Some((offset, len))
+}
+
+pub(crate) fn is_stripped_mark(c: char) -> bool {
+    if c.is_ascii() {
+        return false;
     }
-    if all_ascii {
-        return if has_upper {
+    let mut lower = c.to_lowercase();
+    let Some(first) = lower.next() else {
+        return false;
+    };
+    lower.next().is_none() && lookup_replacement(u32::from(first)).is_some_and(|(_, len)| len == 0)
+}
+
+pub(crate) fn normalized(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        return if text.bytes().any(|byte| byte.is_ascii_uppercase()) {
             Cow::Owned(text.to_ascii_lowercase())
         } else {
             Cow::Borrowed(text)
@@ -45,19 +57,10 @@ pub(crate) fn normalized(text: &str) -> Cow<'_, str> {
             if trailing != 0 {
                 output.push(char::from_u32(0x11A7 + trailing).unwrap());
             }
+        } else if let Some((offset, len)) = lookup_replacement(point) {
+            output.push_str(&REPLACEMENTS[offset..offset + len]);
         } else {
-            let i =
-                RANGES.partition_point(|r| u32::from_le_bytes(r[4..8].try_into().unwrap()) < point);
-            if let Some(r) = RANGES
-                .get(i)
-                .filter(|r| u32::from_le_bytes(r[..4].try_into().unwrap()) <= point)
-            {
-                let offset = usize::from(u16::from_le_bytes(r[8..10].try_into().unwrap()));
-                let len = usize::from(u16::from_le_bytes(r[10..12].try_into().unwrap()));
-                output.push_str(&REPLACEMENTS[offset..offset + len]);
-            } else {
-                output.push(c);
-            }
+            output.push(c);
         }
     }
     Cow::Owned(output)
@@ -65,9 +68,7 @@ pub(crate) fn normalized(text: &str) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
-
-    use super::normalized;
+    use super::{normalized, Cow};
 
     #[test]
     fn folds_whole_strings_canonically_and_removes_all_mark_categories() {

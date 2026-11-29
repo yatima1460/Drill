@@ -13,7 +13,7 @@ struct SyntaxHelp: View {
                  "Each query word must resemble a word in the name. Use this for approximate spellings. Matching ignores case and accents.",
                  examples: ["fuzzy:projecx notes"])
             mode("Wildcards",
-                 "Match the whole name. An asterisk (*) matches any number of characters, a question mark (?) matches one, [0-9] matches a digit, and {jpg,png} offers alternatives. Matching ignores case and accents. Use a backslash to escape a wildcard.",
+                 "Match the whole name, or the full path if the pattern contains / or **. An asterisk (*) matches any number of characters, a question mark (?) matches one, [0-9] matches a digit, and {jpg,png} offers alternatives. Matching ignores case and accents. Use a backslash to escape a wildcard.",
                  examples: ["*.md", "glob:page[0-9]?.pdf", #"glob:literal\*.txt"#])
             mode("Regular expressions",
                  "A Rust regex can match anywhere in the name. Use ^ for the start and $ for the end. Matching ignores case by default and preserves accents. Add (?-i) for case-sensitive matching.",

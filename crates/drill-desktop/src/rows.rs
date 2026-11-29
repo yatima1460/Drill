@@ -151,6 +151,7 @@ pub(super) struct Rows {
     entries: Vec<Row>,
     order: Vec<usize>,
     exact_count: usize,
+    prefix_count: usize,
     pub selected: Option<usize>,
     sort: Option<Sort>,
 }
@@ -162,6 +163,7 @@ impl Rows {
             entries: Vec::new(),
             order: Vec::new(),
             exact_count: 0,
+            prefix_count: 0,
             selected: None,
             sort: None,
         }
@@ -172,6 +174,7 @@ impl Rows {
         self.entries.clear();
         self.order.clear();
         self.exact_count = 0;
+        self.prefix_count = 0;
         self.selected = None;
     }
 
@@ -246,12 +249,22 @@ impl Rows {
             self.order = merged;
             self.selected = selected.and_then(|slot| self.order.iter().position(|&i| i == slot));
         } else {
-            let (exact, partial): (Vec<_>, Vec<_>) =
-                indices.partition(|&i| self.entries[i].hit.rank == MatchKind::Exact);
+            let (mut exact, mut prefix, mut partial) = (Vec::new(), Vec::new(), Vec::new());
+            for i in indices {
+                match self.entries[i].hit.rank {
+                    MatchKind::Exact => exact.push(i),
+                    MatchKind::Prefix => prefix.push(i),
+                    MatchKind::Partial => partial.push(i),
+                }
+            }
             let (range, selected) = exact_batch(self.exact_count, self.selected, exact.len());
             self.order.splice(range.start..range.start, exact);
-            self.order.extend(partial);
             self.exact_count = range.end;
+            let (range, selected) =
+                exact_batch(self.exact_count + self.prefix_count, selected, prefix.len());
+            self.order.splice(range.start..range.start, prefix);
+            self.prefix_count += range.len();
+            self.order.extend(partial);
             self.selected = selected;
         }
     }

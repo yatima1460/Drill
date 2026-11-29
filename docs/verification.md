@@ -34,7 +34,7 @@ target/jscpd/release/jscpd .
 
 CI verifies the [vendored source](../vendor/jscpd) against its pinned upstream Git tree. On a cache miss it builds the executable using Drill's pinned Rust toolchain and jscpd's own lockfile. Only pushes to the upstream main branch save the executable and its checksum. CI verifies the checksum and version before each scan. Pull requests limited to excluded files such as binary assets skip the duplicate scan.
 
-The detector reports repeated blocks of at least 50 tokens spanning at least five lines, including repeats within one file. It checks tests, shell launchers, workflows, website code and the other supported formats. The configuration excludes vendored dependencies, Cargo lockfiles, the generated website lint dependency lockfile, the word list and the three Potrace-generated Drill logos. jscpd respects Git ignore files for local build output.
+The detector reports repeated blocks of at least 50 tokens spanning at least five lines, including repeats within one file. It checks tests, shell launchers, workflows, website code and the other supported formats. The configuration excludes vendored dependencies, Cargo lockfiles, the generated website lint dependency lockfile and the three Potrace-generated Drill logos. jscpd respects Git ignore files for local build output.
 
 ## What Kani checks
 

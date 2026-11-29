@@ -1,36 +1,14 @@
 #![forbid(unsafe_code)]
-//! Parse search queries and classify filenames independently of filesystem traversal.
+//! Parse search queries and classify filenames or paths independently of filesystem traversal.
 
+mod fuzzy;
 mod glob;
 mod normalization;
 use normalization::normalized;
 
-// Ratcliff/Obershelp matching, as used by Python's difflib.SequenceMatcher.
-fn matching_chars(a: &[char], b: &[char]) -> usize {
-    let mut best = (0, 0, 0);
-    for i in 0..a.len() {
-        for j in 0..b.len() {
-            let mut n = 0;
-            while i + n < a.len() && j + n < b.len() && a[i + n] == b[j + n] {
-                n += 1;
-            }
-            if n > best.2 {
-                best = (i, j, n);
-            }
-        }
-    }
-    if best.2 == 0 {
-        0
-    } else {
-        best.2
-            + matching_chars(&a[..best.0], &b[..best.1])
-            + matching_chars(&a[best.0 + best.2..], &b[best.1 + best.2..])
-    }
-}
-
 enum Tokens {
     Plain(Vec<String>),
-    Fuzzy(Vec<Vec<char>>),
+    Fuzzy(Vec<fuzzy::FuzzyToken>),
 }
 
 enum Matcher {
@@ -40,7 +18,7 @@ enum Matcher {
         #[cfg(any(windows, test, feature = "windows-lookups"))]
         literal_exe: Option<String>,
     },
-    Glob(regex::Regex),
+    Glob(glob::CompiledGlob),
     Regex(regex::Regex),
     Invalid(String),
 }
@@ -81,11 +59,10 @@ impl SearchQuery {
         #[cfg(any(windows, test, feature = "windows-lookups"))]
         let literal_exe = (fuzzy.is_none() && filename.ends_with(".exe") && literal != filename)
             .then(|| literal.to_owned());
-        let words = filename.split_whitespace();
         let tokens = if fuzzy.is_some() {
-            Tokens::Fuzzy(words.map(|word| word.chars().collect()).collect())
+            Tokens::Fuzzy(fuzzy::parse_tokens(&filename))
         } else {
-            Tokens::Plain(words.map(str::to_owned).collect())
+            Tokens::Plain(filename.split_whitespace().map(str::to_owned).collect())
         };
         Self(Matcher::Text {
             filename,
@@ -162,48 +139,60 @@ impl SearchQuery {
 
     /// Whether a literal or fuzzy query exactly matches an application stem.
     pub fn exact_stem(&self, stem: &str) -> bool {
-        matches!(&self.0, Matcher::Text {filename, ..} if !filename.is_empty() && *filename == *normalized(stem))
+        matches!(&self.0, Matcher::Text {filename, ..} if !filename.is_empty() && filename.as_str() == normalized(stem))
+    }
+
+    /// Whether this query matches against full paths rather than filenames alone.
+    pub fn matches_path(&self) -> bool {
+        matches!(&self.0, Matcher::Glob(glob) if glob.matches_path())
     }
 
     pub fn classify(&self, name: &str) -> Option<MatchKind> {
+        self.classify_with(name, false)
+    }
+
+    /// Classify a full filesystem path, matching unrooted path globs at directory boundaries.
+    pub fn classify_path(&self, path: &str) -> Option<MatchKind> {
+        self.classify_with(path, true)
+    }
+
+    fn classify_with(&self, input: &str, full_path: bool) -> Option<MatchKind> {
         let (filename, tokens) = match &self.0 {
             Matcher::Glob(glob) => {
                 return glob
-                    .is_match(&normalized(name))
+                    .is_match(input, full_path)
                     .then_some(MatchKind::Partial)
             }
-            Matcher::Regex(regex) => return regex.is_match(name).then_some(MatchKind::Partial),
+            Matcher::Regex(regex) => return regex.is_match(input).then_some(MatchKind::Partial),
             Matcher::Invalid(_) => return None,
             Matcher::Text {
                 filename, tokens, ..
             } => (filename, tokens),
         };
-        let name = normalized(name);
-        if !filename.is_empty() && *name == *filename {
+        let norm_name = normalized(input);
+        if !filename.is_empty() && norm_name == filename.as_str() {
             return Some(MatchKind::Exact);
         }
         let matched = match tokens {
-            Tokens::Plain(tokens) => tokens.iter().all(|token| name.contains(token)),
-            Tokens::Fuzzy(tokens) => {
-                let words: Vec<Vec<char>> = name
-                    .split_whitespace()
-                    .map(|word| word.chars().collect())
-                    .collect();
-                !tokens.is_empty()
-                    && tokens.iter().all(|token| {
-                        words
-                            .iter()
-                            .any(|word| 4 * matching_chars(word, token) >= token.len() + word.len())
-                    })
-            }
+            Tokens::Plain(tokens) => tokens.iter().all(|token| norm_name.contains(token)),
+            Tokens::Fuzzy(tokens) => fuzzy::matches_tokens(input, &norm_name, tokens),
         };
-        matched.then_some(MatchKind::Partial)
+        if !matched {
+            return None;
+        }
+        if !filename.is_empty() && norm_name.starts_with(filename.as_str()) {
+            Some(MatchKind::Prefix)
+        } else {
+            Some(MatchKind::Partial)
+        }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Relevance tier of a filename match, ordered from strongest to weakest (`Exact < Prefix < Partial`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MatchKind {
     Exact,
+    Prefix,
     Partial,
 }
 
@@ -226,8 +215,63 @@ mod tests {
         assert!(matches("Project Nôtés.txt", "project notes"));
         assert!(!matches("Project Notes.txt", "projecx notes"));
         assert!(matches("Project Notes.txt", "fuzzy:projecx notes"));
+        assert!(matches("Project Nôtés.txt", "fuzzy: project  notes"));
         assert!(!matches("Project Notes.txt", "fuzzy:unrelated"));
-        assert!(matches("diet", "fuzzy:tide"));
+        assert!(!matches("diet", "fuzzy:tide"));
+        assert!(!matches("ac", "fuzzy:ab"));
+        assert!(!matches("note.txt", "fuzzy:nxxe"));
+        assert!(matches("note.txt", "fuzzy:noet"));
+        assert!(matches("notes.txt", "fuzzy:nots"));
+        assert!(matches("report.pdf", "fuzzy:rpeotr"));
+        assert!(!matches("report.pdf", "fuzzy:repxyz"));
+        assert!(matches(
+            "quarterly_financial_report_2026.pdf",
+            "fuzzy:report"
+        ));
+        assert!(matches("notes_backup.txt", "fuzzy:note"));
+        assert!(matches("quarterly_report.pdf", "fuzzy:repotr"));
+        assert!(matches("QuarterlyFinancialReport.pdf", "fuzzy:qfr"));
+        assert!(matches("Project_Notes.txt", "fuzzy:pn"));
+        assert!(matches("XMLHttpRequest.ts", "fuzzy:http"));
+        assert!(matches("Project_Notes_v2.txt", "fuzzy:projecx notes"));
+        assert!(matches("Project_Notes_v2.txt", "fuzzy:projeect"));
+        assert!(matches("Project_Notes_v2.txt", "fuzzy:projct"));
+
+        // Boundary-spanning queries (extensions, dotfiles, separators, CamelCase, punctuation).
+        assert!(matches("Cargo.toml", "fuzzy:Crago.toml"));
+        assert!(matches("readme.md", "fuzzy:readem.md"));
+        assert!(matches("report.pdf", "fuzzy:repotr.pdf"));
+        assert!(matches("notepad.exe", "fuzzy:notepda.exe"));
+        assert!(matches(".env", "fuzzy:.evn"));
+        assert!(matches("project_notes.txt", "fuzzy:project_notex"));
+        assert!(matches("quarterly_report.pdf", "fuzzy:quarterly_repotr"));
+        assert!(matches("QuarterlyReport.pdf", "fuzzy:QuarterlyRepotr"));
+        assert!(matches("QuarterlyReport.pdf", "fuzzy:quarterlyrepotr"));
+        assert_eq!(
+            matches("report_very_long_notes.txt", "fuzzy:ReportNotes"),
+            matches("report_very_long_notes.txt", "fuzzy:reportnotes")
+        );
+        assert!(matches("c++_guide.md", "fuzzy:c++"));
+        assert!(!matches("c_guide.md", "fuzzy:c++"));
+        assert!(!matches("notes.txt", "fuzzy:---"));
+        assert!(matches("a---b.txt", "fuzzy:---"));
+
+        // Greek final sigma matches across CamelCase word boundaries.
+        assert!(matches("ΟΣTest.txt", "fuzzy:ος"));
+
+        let long_name = "a".repeat(255);
+        assert!(!matches(&long_name, &format!("fuzzy:{}", "b".repeat(255))));
+        assert!(matches(&long_name, &format!("fuzzy:{}", "a".repeat(200))));
+        let long_camel = "Abcdef".repeat(42) + "Xyz";
+        assert_eq!(long_camel.len(), 255);
+        assert!(!matches(&long_camel, &format!("fuzzy:{}", "z".repeat(64))));
+        let word64 = format!("{}ab", "x".repeat(62));
+        let transposed64 = format!("{}ba", "x".repeat(62));
+        assert!(matches(&word64, &format!("fuzzy:{transposed64}")));
+        let word65 = format!("{}a", "x".repeat(64));
+        let query65 = format!("{}b", "x".repeat(64));
+        assert!(!matches(&word65, &format!("fuzzy:{query65}")));
+        assert!(matches(&word65, &format!("fuzzy:{word65}")));
     }
     #[test]
     fn wildcard_and_regex_queries_match_filenames() {
@@ -328,9 +372,37 @@ mod tests {
 
     #[test]
     fn prepared_queries_handle_whitespace_and_rank_the_whole_filename() {
+        assert!(MatchKind::Exact < MatchKind::Prefix && MatchKind::Prefix < MatchKind::Partial);
         let query = SearchQuery::parse("  fuzzy:  röM.EXE  ");
         assert_eq!(query.classify("rom.exe"), Some(MatchKind::Exact));
-        assert_eq!(query.classify("rom.exe.bak"), Some(MatchKind::Partial));
+        assert_eq!(query.classify("rom.exe.bak"), Some(MatchKind::Prefix));
+        assert_eq!(query.classify("old-rom.exe.bak"), Some(MatchKind::Partial));
+        let plain = SearchQuery::parse("rom.exe");
+        assert_eq!(plain.classify("rom.exe"), Some(MatchKind::Exact));
+        assert_eq!(plain.classify("rom.exe.bak"), Some(MatchKind::Prefix));
+        assert_eq!(plain.classify("old-rom.exe.bak"), Some(MatchKind::Partial));
+        assert_eq!(
+            SearchQuery::parse("").classify("rom.exe"),
+            Some(MatchKind::Partial)
+        );
+        assert_eq!(
+            SearchQuery::parse("glob:rom*").classify("rom.exe"),
+            Some(MatchKind::Partial)
+        );
+        assert_eq!(
+            SearchQuery::parse("regex:^rom").classify("rom.exe"),
+            Some(MatchKind::Partial)
+        );
+        let multi = SearchQuery::parse("project notes");
+        assert_eq!(multi.classify("Project Notes.txt"), Some(MatchKind::Prefix));
+        assert_eq!(
+            multi.classify("My Project Notes.txt"),
+            Some(MatchKind::Partial)
+        );
+        assert_eq!(
+            multi.classify("Notes Project.txt"),
+            Some(MatchKind::Partial)
+        );
         for text in [
             "project  notes",
             "fuzzy: project  notes",
@@ -358,6 +430,241 @@ mod tests {
         assert!(!SearchQuery::parse("Notes").exact_stem("notebook"));
         assert!(!SearchQuery::parse("glob:note*").exact_stem("notes"));
         assert!(!SearchQuery::parse("").exact_stem(""));
+    }
+
+    #[test]
+    fn path_aware_globs_detect_separators_and_tree_wildcards() {
+        for pattern in [
+            "glob:**/report.txt",
+            "glob:docs/*.md",
+            "glob:{a/b,c}",
+            "glob:<sub/:1>file.txt",
+            "**/report.txt",
+            "docs/*.md",
+            "**",
+            "glob:/foo",
+            "glob:/**/foo",
+            "glob:report/**",
+            "glob:</a:1>",
+        ] {
+            let query = SearchQuery::parse(pattern);
+            assert_eq!(query.error(), None, "{pattern:?}");
+            assert!(query.matches_path(), "{pattern:?} should match full paths");
+        }
+        for pattern in [
+            "*.md",
+            "glob:page?.pdf",
+            "regex:a/b",
+            "plain",
+            "fuzzy:a/b",
+            "glob:{a,b}",
+            "glob:<a:1,2>",
+            "glob:[/]",
+            "glob:[^/]",
+            "glob:[!a]",
+            r"glob:\*\*",
+            r"glob:\/",
+            "glob:a//b",
+        ] {
+            assert!(
+                !SearchQuery::parse(pattern).matches_path(),
+                "{pattern:?} should not match full paths"
+            );
+        }
+    }
+
+    #[test]
+    fn rooted_and_unrooted_path_globs_respect_component_boundaries() {
+        for (pattern, hits, misses) in [
+            (
+                "glob:/**/report.txt",
+                &["/report.txt", "/tmp/docs/report.txt"][..],
+                &["/tmp/docs/old-report.txt", "report.txt"][..],
+            ),
+            (
+                "glob:/**/docs/report.txt",
+                &["/docs/report.txt", "/tmp/docs/report.txt"][..],
+                &["/tmp/mydocs/report.txt", "/tmp/docs/nested/report.txt"][..],
+            ),
+            (
+                "glob:/**",
+                &["/", "/foo", "/foo/bar"][..],
+                &["foo", "foo/bar"][..],
+            ),
+            (
+                "docs/*.md",
+                &["docs/readme.md", "/Users/alice/docs/readme.md"][..],
+                &[
+                    "/Users/alice/mydocs/readme.md",
+                    "/Users/alice/docs/sub/readme.md",
+                ][..],
+            ),
+            (
+                "glob:docs/report.txt",
+                &["docs/report.txt", "/Users/alice/docs/report.txt"][..],
+                &[
+                    "/Users/alice/mydocs/report.txt",
+                    "/Users/alice/docs/old-report.txt",
+                ][..],
+            ),
+            (
+                "glob:report/**",
+                &[
+                    "/Users/alice/report",
+                    "/Users/alice/report/",
+                    "/Users/alice/report/a.txt",
+                ][..],
+                &["/Users/alice/reports", "/Users/alice/myreport/a.txt"][..],
+            ),
+            (
+                "glob:{a/b,c}",
+                &["/Users/alice/a/b", "/Users/alice/c", "c"][..],
+                &["/Users/alice/xa/b", "/Users/alice/xc"][..],
+            ),
+            (
+                "glob:{**/docs/a.txt,b.txt}",
+                &[
+                    "/Users/alice/docs/a.txt",
+                    "/Users/alice/b.txt",
+                    "docs/a.txt",
+                ][..],
+                &["/Users/alice/xb.txt", "/Users/alice/mydocs/a.txt"][..],
+            ),
+            (
+                "glob:<sub/:1>file.txt",
+                &["/Users/alice/sub/file.txt", "sub/file.txt"][..],
+                &["/Users/alice/nosub/file.txt", "/Users/alice/sub/afile.txt"][..],
+            ),
+            (
+                "glob:/docs/report.txt",
+                &["/docs/report.txt"][..],
+                &["/Users/alice/docs/report.txt"][..],
+            ),
+            ("glob:</a:1>", &["/a"][..], &["/tmp/a"][..]),
+        ] {
+            let query = SearchQuery::parse(pattern);
+            assert_eq!(query.error(), None, "{pattern:?}");
+            for hit in hits {
+                assert_eq!(
+                    query.classify_path(hit),
+                    Some(MatchKind::Partial),
+                    "{pattern:?} should match path {hit:?}",
+                );
+            }
+            for miss in misses {
+                assert_eq!(
+                    query.classify_path(miss),
+                    None,
+                    "{pattern:?} should not match path {miss:?}",
+                );
+            }
+        }
+        assert_eq!(
+            SearchQuery::parse("glob:/**/report.txt").classify("/tmp/docs/old-report.txt"),
+            None
+        );
+        assert_eq!(
+            SearchQuery::parse("glob:/**/docs/report.txt").classify("/tmp/mydocs/report.txt"),
+            None
+        );
+
+        let windows_path = r"C:\Users\alice\docs\report.txt";
+        let expected = cfg!(windows).then_some(MatchKind::Partial);
+        for pattern in [
+            "glob:**/docs/report.txt",
+            "glob:**/docs/**/report.txt",
+            "docs/*.txt",
+        ] {
+            assert_eq!(
+                SearchQuery::parse(pattern).classify_path(windows_path),
+                expected,
+                "{pattern:?} against {windows_path:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn path_globs_cross_newline_components() {
+        for (pattern, path) in [
+            ("docs/*.md", "/tmp/line\nbreak/docs/readme.md"),
+            ("glob:/**/notes.md", "/tmp/line\nbreak/notes.md"),
+            ("glob:/tmp/**/notes.md", "/tmp/line\nbreak/notes.md"),
+            ("glob:/tmp/**", "/tmp/line\nbreak/notes.md"),
+            ("glob:/**", "/tmp/line\nbreak/notes.md"),
+        ] {
+            assert_eq!(
+                SearchQuery::parse(pattern).classify_path(path),
+                Some(MatchKind::Partial),
+                "{pattern:?} should match path {path:?}",
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rooted_path_globs_anchor_at_windows_volume_roots() {
+        let root_docs = SearchQuery::parse("glob:/docs/*.md");
+        let any_docs = SearchQuery::parse("glob:/**/docs/*.md");
+        for path in [
+            r"C:\docs\readme.md",
+            "D:/docs/readme.md",
+            r"\\?\C:\docs\readme.md",
+            r"\\server\share\docs\readme.md",
+            r"\\?\UNC\server\share\docs\readme.md",
+        ] {
+            assert_eq!(
+                root_docs.classify_path(path),
+                Some(MatchKind::Partial),
+                "{path:?}"
+            );
+            assert_eq!(
+                any_docs.classify_path(path),
+                Some(MatchKind::Partial),
+                "{path:?}"
+            );
+            assert_eq!(root_docs.classify(path), None, "{path:?}");
+        }
+        for path in [
+            r"C:\home\docs\readme.md",
+            r"\\server\share\home\docs\readme.md",
+        ] {
+            assert_eq!(root_docs.classify_path(path), None, "{path:?}");
+            assert_eq!(
+                any_docs.classify_path(path),
+                Some(MatchKind::Partial),
+                "{path:?}"
+            );
+        }
+        for path in [r"C:docs\readme.md", r"\\server\docs\readme.md"] {
+            assert_eq!(root_docs.classify_path(path), None, "{path:?}");
+            assert_eq!(any_docs.classify_path(path), None, "{path:?}");
+        }
+        let root = SearchQuery::parse("glob:/**");
+        for path in ["C:/", r"\\server\share", r"\\?\UNC\server\share"] {
+            assert_eq!(
+                root.classify_path(path),
+                Some(MatchKind::Partial),
+                "{path:?}"
+            );
+        }
+        assert_eq!(root.classify_path("C:"), None);
+        assert_eq!(
+            SearchQuery::parse("glob:share/docs/*.md")
+                .classify_path(r"\\server\share\docs\readme.md"),
+            Some(MatchKind::Partial),
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rooted_path_globs_preserve_posix_colons_and_backslashes() {
+        let query = SearchQuery::parse("glob:/docs/*.md");
+        assert_eq!(query.classify_path("C:/docs/readme.md"), None);
+        assert_eq!(query.classify_path(r"\docs\readme.md"), None);
+        assert_eq!(
+            SearchQuery::parse(r"glob:/C\:/docs/*.md").classify_path("/C:/docs/readme.md"),
+            Some(MatchKind::Partial),
+        );
     }
 
     #[test]
