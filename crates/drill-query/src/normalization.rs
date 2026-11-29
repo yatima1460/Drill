@@ -10,14 +10,21 @@ const RANGES: &[[u8; 12]] = {
 const REPLACEMENTS: &str = include_str!("normalization/replacements.bin");
 
 pub(crate) fn normalized(text: &str) -> Cow<'_, str> {
-    if text
-        .bytes()
-        .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
-    {
-        return Cow::Borrowed(text);
+    let mut has_upper = false;
+    let mut all_ascii = true;
+    for &b in text.as_bytes() {
+        if !b.is_ascii() {
+            all_ascii = false;
+            break;
+        }
+        has_upper |= b.is_ascii_uppercase();
     }
-    if text.is_ascii() {
-        return Cow::Owned(text.to_ascii_lowercase());
+    if all_ascii {
+        return if has_upper {
+            Cow::Owned(text.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(text)
+        };
     }
     // Keep whole-string lowercasing: the lowercase form of Greek sigma depends on context.
     let lowercase = text.to_lowercase();
@@ -86,5 +93,7 @@ mod tests {
         ));
         assert!(matches!(normalized(""), Cow::Borrowed("")));
         assert!(matches!(normalized("ReadMe.md"), Cow::Owned(ref folded) if folded == "readme.md"));
+        assert!(matches!(normalized("a\u{0301}"), Cow::Owned(ref folded) if folded == "a"));
+        assert!(matches!(normalized("\u{212a}"), Cow::Owned(ref folded) if folded == "k"));
     }
 }

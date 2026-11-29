@@ -336,15 +336,15 @@ fn scan_directory(
     dir: &Path,
     canonical_dir: &Path,
     ctx: &ScanContext<'_>,
-) -> (Vec<(PathBuf, PathBuf, Option<fs::Metadata>)>, bool) {
+) -> Option<Vec<QueuedDir>> {
     let mut pending_subdirs = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
-        return (pending_subdirs, false);
+        return Some(pending_subdirs);
     };
     for item in entries.flatten() {
         wait_while_paused(ctx.paused, ctx.cancel, ctx.work);
         if ctx.cancel.load(Ordering::Relaxed) {
-            return (pending_subdirs, true);
+            return None;
         }
         let Ok(kind) = item.file_type() else {
             continue;
@@ -366,6 +366,7 @@ fn scan_directory(
             None
         };
         #[cfg(not(windows))]
+        // Skip per-directory stat() on Unix unless the directory itself is a search hit.
         let mut dir_metadata: Option<fs::Metadata> = None;
 
         if accepted {
@@ -386,11 +387,15 @@ fn scan_directory(
                         .previews
                         .is_none_or(|p| PreviewPaths::admit_walk(p, &entry_path));
                 if admit {
-                    let hit_metadata = if cfg!(windows) && is_subdir {
+                    #[cfg(windows)]
+                    let hit_metadata = if is_subdir {
                         dir_metadata.clone()
                     } else {
+                        item.metadata().ok()
+                    };
+                    #[cfg(not(windows))]
+                    let hit_metadata = {
                         let m = item.metadata().ok();
-                        #[cfg(not(windows))]
                         if is_subdir {
                             dir_metadata = m.clone();
                         }
@@ -407,29 +412,27 @@ fn scan_directory(
                         send_hit(ctx.tx, (rank, entry), ctx.paused, ctx.cancel, ctx.work),
                         SendStatus::Aborted
                     ) {
-                        return (pending_subdirs, true);
+                        return None;
                     }
                 }
             }
         }
         if let Some(path) = subdir_path {
-            pending_subdirs.push((path, canonical_dir.join(&file_name), dir_metadata));
+            pending_subdirs.push(QueuedDir::new(
+                path,
+                canonical_dir.join(&file_name),
+                dir_metadata.as_ref(),
+            ));
         }
     }
-    (pending_subdirs, false)
+    Some(pending_subdirs)
 }
 
-fn enqueue_subdirs(
-    state: &mut Work,
-    pending_subdirs: Vec<(PathBuf, PathBuf, Option<fs::Metadata>)>,
-) -> usize {
+fn enqueue_subdirs(state: &mut Work, pending_subdirs: Vec<QueuedDir>) -> usize {
     let mut added = 0_usize;
-    for (path, canonical, metadata) in pending_subdirs {
-        if !state.visited.contains(&canonical) {
-            state.visited.insert(canonical.clone());
-            state
-                .queue
-                .push(QueuedDir::new(path, canonical, metadata.as_ref()));
+    for queued in pending_subdirs {
+        if state.visited.insert(queued.canonical.clone()) {
+            state.queue.push(queued);
             added += 1;
         }
     }
@@ -513,8 +516,7 @@ impl Search {
             let Ok(canonical) = fs::canonicalize(&path) else {
                 continue;
             };
-            if !visited.contains(&canonical) {
-                visited.insert(canonical.clone());
+            if visited.insert(canonical.clone()) {
                 let metadata = fs::metadata(&path).ok();
                 queue.push(QueuedDir::new(path, canonical, metadata.as_ref()));
             }
@@ -566,21 +568,26 @@ impl Search {
                             state = cv.wait(state).unwrap();
                         }
                     };
-                    let (pending_subdirs, aborted) = scan_directory(&dir, &canonical_dir, &ctx);
-                    let (lock, cv) = &*work;
-                    let mut state = lock.lock().unwrap();
-                    let added = if !aborted && !cancel.load(Ordering::Relaxed) {
-                        enqueue_subdirs(&mut state, pending_subdirs)
-                    } else {
-                        0
-                    };
-                    state.outstanding = state.outstanding + added - 1;
-                    if state.outstanding == 0 || added > 1 {
-                        cv.notify_all();
-                    } else if added == 1 {
-                        cv.notify_one();
+                    let mut pending_subdirs = scan_directory(&dir, &canonical_dir, &ctx);
+                    let cancelled_now;
+                    {
+                        let (lock, cv) = &*work;
+                        let mut state = lock.lock().unwrap();
+                        cancelled_now = pending_subdirs.is_none() || cancel.load(Ordering::Relaxed);
+                        let added = if !cancelled_now {
+                            enqueue_subdirs(&mut state, pending_subdirs.take().unwrap())
+                        } else {
+                            0
+                        };
+                        state.outstanding = state.outstanding + added - 1;
+                        if state.outstanding == 0 || added > 1 {
+                            cv.notify_all();
+                        } else if added == 1 && state.queue.len() > 1 {
+                            cv.notify_one();
+                        }
                     }
-                    if aborted {
+                    drop(pending_subdirs);
+                    if cancelled_now {
                         return;
                     }
                 }
@@ -784,11 +791,7 @@ mod tests {
         assert!(names.contains(&"needle-folder".to_string()));
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn overlapping_symlinked_and_nested_roots_deduplicate_and_preserve_prefix() {
-        let directory = private_temp_dir();
-        let root = directory.path();
+    fn create_nested_target_tree(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
         let real = root.join("real");
         let nested = real.join("nested");
         let deep = nested.join("deep");
@@ -796,22 +799,49 @@ mod tests {
         fs::write(real.join("top-target.txt"), "x").unwrap();
         fs::write(nested.join("child-target.txt"), "x").unwrap();
         fs::write(deep.join("deep-target.txt"), "x").unwrap();
+        (real, nested, deep)
+    }
 
-        let alias = root.join("alias");
-        std::os::unix::fs::symlink(&nested, &alias).unwrap();
-
-        let search = Search::start("target".into(), vec![alias.clone(), real.clone()]);
+    fn assert_deduped_target_paths(roots: Vec<PathBuf>, mut expected: Vec<PathBuf>) {
+        let search = Search::start("target".into(), roots);
         let hits = collect_entries(&search);
         assert_eq!(search.pending(), 0);
         let mut paths: Vec<PathBuf> = hits.into_iter().map(|entry| entry.path).collect();
         paths.sort();
-        let mut expected = vec![
-            alias.join("child-target.txt"),
-            alias.join("deep/deep-target.txt"),
-            real.join("top-target.txt"),
-        ];
         expected.sort();
         assert_eq!(paths, expected);
+    }
+
+    #[test]
+    fn overlapping_nested_roots_deduplicate_cross_platform() {
+        let directory = private_temp_dir();
+        let (real, nested, deep) = create_nested_target_tree(directory.path());
+        assert_deduped_target_paths(
+            vec![nested.clone(), real.clone()],
+            vec![
+                nested.join("child-target.txt"),
+                deep.join("deep-target.txt"),
+                real.join("top-target.txt"),
+            ],
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlapping_symlinked_and_nested_roots_deduplicate_and_preserve_prefix() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        let (real, nested, _) = create_nested_target_tree(root);
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&nested, &alias).unwrap();
+        assert_deduped_target_paths(
+            vec![alias.clone(), real.clone()],
+            vec![
+                alias.join("child-target.txt"),
+                alias.join("deep/deep-target.txt"),
+                real.join("top-target.txt"),
+            ],
+        );
     }
 
     #[test]
@@ -843,6 +873,39 @@ mod tests {
         let search = Search::start("match".into(), vec![root.to_path_buf()]);
         let count = collect_entries(&search).len();
         assert_eq!(count, 650 + 64);
+        assert_eq!(search.pending(), 0);
+    }
+
+    #[test]
+    fn pause_and_resume_flushes_batched_subdirs_without_losing_hits() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        for n in 0..600 {
+            fs::write(root.join(format!("match-root-{n}.txt")), "x").unwrap();
+        }
+        for i in 0..20 {
+            let sub = root.join(format!("sub-{i}"));
+            fs::create_dir(&sub).unwrap();
+            for j in 0..5 {
+                fs::write(sub.join(format!("match-sub-{j}.txt")), "x").unwrap();
+            }
+        }
+
+        let search = Search::start("match".into(), vec![root.to_path_buf()]);
+        let (_, first) = search
+            .receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        search.set_paused(true);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        search.set_paused(false);
+
+        let mut paths: HashSet<PathBuf> = collect_entries(&search)
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        paths.insert(first.path);
+        assert_eq!(paths.len(), 700);
         assert_eq!(search.pending(), 0);
     }
 }
