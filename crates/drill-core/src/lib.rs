@@ -614,24 +614,28 @@ mod tests {
     #[test]
     fn priorities_favor_curated_and_visible_user_directories() {
         let home = Path::new("/home/user");
+        let desktop = Path::new("/home/user/Desktop");
+        let vacanze = Path::new("/home/user/2026_vacanze");
+        let node_modules = Path::new("/home/user/node_modules");
+        let hidden_dir = Path::new("/home/user/.zzzzqxyz");
         let ctx = priority::PriorityContext::with_policy(
             Some(home),
             &[],
             priority::PlatformPolicy::Linux,
         );
-        let curated_tier = ctx.root_tier(&home.join("Desktop"), false);
-        let visible_tier = ctx.dir_tier(&home.join("2026_vacanze"), "2026_vacanze", false);
-        let black_hole_tier = ctx.dir_tier(&home.join("node_modules"), "node_modules", false);
-        let hidden_tier = ctx.dir_tier(&home.join(".zzzzqxyz"), ".zzzzqxyz", false);
+        let curated_tier = ctx.root_tier(desktop, false);
+        let visible_tier = ctx.dir_tier(vacanze, "2026_vacanze", false);
+        let black_hole_tier = ctx.dir_tier(node_modules, "node_modules", false);
+        let hidden_tier = ctx.dir_tier(hidden_dir, ".zzzzqxyz", false);
         assert_eq!(curated_tier, priority::SubtreeTier::CuratedRoot);
         assert_eq!(visible_tier, priority::SubtreeTier::User);
         assert_eq!(black_hole_tier, priority::SubtreeTier::BlackHole);
         assert_eq!(hidden_tier, priority::SubtreeTier::SystemHidden);
 
-        let curated = priority::rank_dir(home.join("Desktop"), curated_tier, 0);
-        let visible = priority::rank_dir(home.join("2026_vacanze"), visible_tier, 0);
-        let black_hole = priority::rank_dir(home.join("node_modules"), black_hole_tier, 1_000);
-        let hidden = priority::rank_dir(home.join(".zzzzqxyz"), hidden_tier, 1_000);
+        let curated = priority::rank_dir(desktop.to_path_buf(), curated_tier, 0);
+        let visible = priority::rank_dir(vacanze.to_path_buf(), visible_tier, 0);
+        let black_hole = priority::rank_dir(node_modules.to_path_buf(), black_hole_tier, 1_000);
+        let hidden = priority::rank_dir(hidden_dir.to_path_buf(), hidden_tier, 1_000);
         assert!(curated > visible);
         assert!(visible > black_hole);
         assert!(black_hole > hidden);

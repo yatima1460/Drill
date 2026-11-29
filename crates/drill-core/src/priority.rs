@@ -185,7 +185,7 @@ fn strip_verbatim_prefix(text: &str, windows_seps: bool) -> Option<&str> {
 fn parse_path_with(text: &str, windows_seps: bool) -> ParsedPath<'_> {
     if let Some(rest) = strip_verbatim_prefix(text, windows_seps) {
         if rest.len() >= 4
-            && rest[..3].eq_ignore_ascii_case("unc")
+            && rest.as_bytes()[..3].eq_ignore_ascii_case(b"unc")
             && matches!(rest.as_bytes()[3], b'\\' | b'/')
         {
             return ParsedPath {
@@ -346,14 +346,18 @@ impl PriorityContext {
         if self.platform != PlatformPolicy::Windows {
             return false;
         }
-        let Some(idx) = parsed
-            .components
+        let components = self
+            .home
+            .as_ref()
+            .and_then(|home| parsed.strip_prefix(home.root, &home.components, self.platform))
+            .unwrap_or(&parsed.components);
+        let Some(idx) = components
             .iter()
             .position(|component| component.eq_ignore_ascii_case("appdata"))
         else {
             return false;
         };
-        let rest = &parsed.components[idx + 1..];
+        let rest = &components[idx + 1..];
         let is_local_programs = rest.len() >= 2
             && rest[0].eq_ignore_ascii_case("local")
             && rest[1].eq_ignore_ascii_case("programs");
@@ -421,7 +425,8 @@ impl PriorityContext {
         let text = path.to_string_lossy();
         let parsed = parse_path_with(&text, self.platform.windows_separators());
         let leaf = parsed.components.last().copied().unwrap_or("");
-        let base = self.dir_tier_parsed(&parsed, leaf, system_attribute);
+        let effective_system_attr = system_attribute && !parsed.components.is_empty();
+        let base = self.dir_tier_parsed(&parsed, leaf, effective_system_attr);
         if base != SubtreeTier::User {
             return base;
         }
@@ -816,6 +821,72 @@ mod tests {
         assert_eq!(
             win.dir_tier(Path::new("relative/ignored/file"), "file", false),
             SubtreeTier::User
+        );
+    }
+
+    #[test]
+    fn bare_volume_roots_ignore_system_attribute_and_utf8_verbatim_paths_do_not_panic() {
+        let win = PriorityContext::with_policy(
+            Some(Path::new(r"C:\Users\alice")),
+            &[],
+            PlatformPolicy::Windows,
+        );
+        assert_eq!(win.root_tier(Path::new(r"D:\"), true), SubtreeTier::User);
+        assert_eq!(
+            win.root_tier(Path::new(r"\\?\D:\"), true),
+            SubtreeTier::User
+        );
+        assert_eq!(
+            win.dir_tier(Path::new(r"\\?\éé\dir"), "dir", false),
+            SubtreeTier::User
+        );
+        assert_eq!(
+            win.dir_tier(Path::new(r"\\?\a日本語\dir"), "dir", false),
+            SubtreeTier::User
+        );
+
+        let mac = PriorityContext::with_policy(
+            Some(Path::new("/Users/alice")),
+            &[],
+            PlatformPolicy::MacOs,
+        );
+        assert_eq!(mac.root_tier(Path::new("/"), true), SubtreeTier::User);
+        assert_eq!(
+            mac.root_tier(Path::new("/Users/alice/Desktop"), true),
+            SubtreeTier::SystemHidden
+        );
+    }
+
+    #[test]
+    fn windows_home_inside_temp_does_not_demote_children() {
+        let home = Path::new(r"C:\Users\runner\AppData\Local\Temp\fixture");
+        let win = PriorityContext::with_policy(Some(home), &[], PlatformPolicy::Windows);
+        assert_eq!(
+            win.root_tier(
+                Path::new(r"C:\Users\runner\AppData\Local\Temp\fixture\Desktop"),
+                false
+            ),
+            SubtreeTier::CuratedRoot
+        );
+        assert_eq!(
+            win.dir_tier(
+                Path::new(r"C:\Users\runner\AppData\Local\Temp\fixture\projects"),
+                "projects",
+                false
+            ),
+            SubtreeTier::User
+        );
+        assert_eq!(
+            win.dir_tier(
+                Path::new(r"C:\Users\runner\AppData\Local\Temp\fixture\AppData\Local\Temp"),
+                "Temp",
+                false
+            ),
+            SubtreeTier::BlackHole
+        );
+        assert_eq!(
+            win.dir_tier(Path::new(r"C:\Users\bob\AppData\Roaming"), "Roaming", false),
+            SubtreeTier::BlackHole
         );
     }
 }
