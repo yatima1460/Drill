@@ -1001,8 +1001,17 @@ mod tests {
         let worker_count = thread::available_parallelism()
             .map_or(4, |v| v.get())
             .clamp(1, 16);
+        start_fixture_search(root, "match", worker_count, path_has_external_marker)
+    }
+
+    fn start_fixture_search(
+        root: &Path,
+        query: &str,
+        worker_count: usize,
+        is_external_mount: fn(&Path) -> bool,
+    ) -> Search {
         Search::start_with_config(
-            SearchQuery::parse("match"),
+            SearchQuery::parse(query),
             vec![root.to_path_buf()],
             Arc::new(AtomicBool::new(false)),
             FileFilter::All,
@@ -1010,7 +1019,7 @@ mod tests {
             SearchConfig {
                 priority_context: Arc::new(priority::PriorityContext::from_env()),
                 worker_count,
-                is_external_mount: path_has_external_marker,
+                is_external_mount,
             },
         )
     }
@@ -1109,18 +1118,7 @@ mod tests {
                 .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(timestamp))
                 .unwrap();
         }
-        let search = Search::start_with_config(
-            SearchQuery::parse("needle"),
-            vec![root.to_path_buf()],
-            Arc::new(AtomicBool::new(false)),
-            FileFilter::All,
-            None,
-            SearchConfig {
-                priority_context: Arc::new(priority::PriorityContext::from_env()),
-                worker_count: 1,
-                is_external_mount: mount::is_external_mount,
-            },
-        );
+        let search = start_fixture_search(root, "needle", 1, mount::is_external_mount);
         assert_eq!(collect_names(&search), ["needle-zzz", "needle-aaa"]);
     }
 
