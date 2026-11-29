@@ -7,6 +7,27 @@ const RANGES: &[[u8; 12]] = {
 };
 const REPLACEMENTS: &str = include_str!("normalization/replacements.bin");
 
+fn lookup_replacement(point: u32) -> Option<(usize, usize)> {
+    let i = RANGES.partition_point(|r| u32::from_le_bytes(r[4..8].try_into().unwrap()) < point);
+    let r = RANGES
+        .get(i)
+        .filter(|r| u32::from_le_bytes(r[..4].try_into().unwrap()) <= point)?;
+    let offset = usize::from(u16::from_le_bytes(r[8..10].try_into().unwrap()));
+    let len = usize::from(u16::from_le_bytes(r[10..12].try_into().unwrap()));
+    Some((offset, len))
+}
+
+pub(crate) fn is_stripped_mark(c: char) -> bool {
+    if c.is_ascii() {
+        return false;
+    }
+    let mut lower = c.to_lowercase();
+    let Some(first) = lower.next() else {
+        return false;
+    };
+    lower.next().is_none() && lookup_replacement(u32::from(first)).is_some_and(|(_, len)| len == 0)
+}
+
 pub(crate) fn normalized(text: &str) -> String {
     // Keep whole-string lowercasing: the lowercase form of Greek sigma depends on context.
     let lowercase = text.to_lowercase();
@@ -27,19 +48,10 @@ pub(crate) fn normalized(text: &str) -> String {
             if trailing != 0 {
                 output.push(char::from_u32(0x11A7 + trailing).unwrap());
             }
+        } else if let Some((offset, len)) = lookup_replacement(point) {
+            output.push_str(&REPLACEMENTS[offset..offset + len]);
         } else {
-            let i =
-                RANGES.partition_point(|r| u32::from_le_bytes(r[4..8].try_into().unwrap()) < point);
-            if let Some(r) = RANGES
-                .get(i)
-                .filter(|r| u32::from_le_bytes(r[..4].try_into().unwrap()) <= point)
-            {
-                let offset = usize::from(u16::from_le_bytes(r[8..10].try_into().unwrap()));
-                let len = usize::from(u16::from_le_bytes(r[10..12].try_into().unwrap()));
-                output.push_str(&REPLACEMENTS[offset..offset + len]);
-            } else {
-                output.push(c);
-            }
+            output.push(c);
         }
     }
     output

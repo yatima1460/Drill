@@ -21,9 +21,8 @@ on:
       - 'src/assets/exe-icon.wasm'
       - 'src/assets/appimage-icon.wasm'
       - 'src/assets/drill-macos.png'
-      # drill-core embeds all three root lists and the dictionary at compile time.
+      # drill-core embeds all three root lists at compile time.
       - 'src/assets/roots_*.txt'
-      - 'src/assets/wordsalpha.txt'
       - 'src/main.rs'
   workflow_dispatch:
 permissions:

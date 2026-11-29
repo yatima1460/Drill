@@ -1,7 +1,7 @@
 use std::ops::Range;
 
-/// New exact hits occupy this range immediately before the old partial hits.
-/// The caller splices at its start and keeps its end as the new exact prefix.
+/// New ranked hits occupy this range immediately before lower-ranked hits at `boundary`.
+/// The caller splices at its start and advances the tier boundary to its end.
 pub(super) fn exact_batch(
     boundary: usize,
     selected: Option<usize>,

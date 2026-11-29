@@ -17,9 +17,53 @@ const LITERAL_ESCAPES: &str = "?*$:<>()[]{},";
 type Error = &'static str;
 
 pub(super) struct CompiledGlob {
-    pub(super) regex: Regex,
-    pub(super) path_regex: Option<Regex>,
-    pub(super) matches_path: bool,
+    regex: Regex,
+    path_glob: Option<PathGlob>,
+}
+
+struct PathGlob {
+    regex: Regex,
+    #[cfg(windows)]
+    rooted: bool,
+}
+
+impl CompiledGlob {
+    pub(super) fn matches_path(&self) -> bool {
+        self.path_glob.is_some()
+    }
+
+    pub(super) fn is_match(&self, input: &str, full_path: bool) -> bool {
+        if let Some(glob) = self.path_glob.as_ref().filter(|_| full_path) {
+            #[cfg(windows)]
+            let input = if glob.rooted {
+                windows_volume_relative_path(input)
+            } else {
+                input
+            };
+            return glob.regex.is_match(&normalized(input));
+        }
+        self.regex.is_match(&normalized(input))
+    }
+}
+
+#[cfg(windows)]
+fn windows_volume_relative_path(path: &str) -> &str {
+    use std::path::{Component, Path};
+
+    let mut components = Path::new(path).components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return path;
+    };
+    if !matches!(components.next(), Some(Component::RootDir)) {
+        return path;
+    }
+    let remainder = &path[prefix.as_os_str().len()..];
+    if remainder.is_empty() {
+        // Windows can treat a share prefix itself as a rooted path.
+        "/"
+    } else {
+        remainder
+    }
 }
 
 fn compile_regex(expression: &str) -> Result<Regex, Error> {
@@ -56,18 +100,26 @@ pub(super) fn compile(pattern: &str) -> Result<CompiledGlob, Error> {
     }
     .sequence("", 0)?;
     validate(&tokens)?;
-    let matches_path = has_path_boundary(&tokens);
     let mut body = String::new();
     encode(&tokens, &mut body, None);
     let regex = compile_regex(&format!(r"\A{body}\z"))?;
-    let path_regex = (matches_path && !is_rooted(&tokens))
-        .then(|| compile_regex(&format!(r"\A(?:.*[{SEPARATORS}])?{body}\z")))
-        .transpose()?;
-    Ok(CompiledGlob {
-        regex,
-        path_regex,
-        matches_path,
-    })
+    let path_glob = if has_path_boundary(&tokens) {
+        let rooted = is_rooted(&tokens);
+        // Path prefixes and trees can span components containing newlines.
+        let expression = if rooted {
+            format!(r"(?s)\A{body}\z")
+        } else {
+            format!(r"(?s)\A(?:.*[{SEPARATORS}])?{body}\z")
+        };
+        Some(PathGlob {
+            regex: compile_regex(&expression)?,
+            #[cfg(windows)]
+            rooted,
+        })
+    } else {
+        None
+    };
+    Ok(CompiledGlob { regex, path_glob })
 }
 
 type Sequence = Vec<Token>;

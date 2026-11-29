@@ -271,7 +271,8 @@ unsafe fn deliver(ctx: *mut c_void, callback: DrillHitCallback, rank: MatchKind,
     let name = CString::new(entry.name).unwrap_or_else(|_| c"�".into());
     let rank = match rank {
         MatchKind::Exact => 0,
-        MatchKind::Partial => 1,
+        MatchKind::Prefix => 1,
+        MatchKind::Partial => 2,
     };
     // SAFETY: the caller supplies the callback/context. The
     // Entry's path and CString outlive this synchronous invocation.
