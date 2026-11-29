@@ -180,3 +180,18 @@ fn sizes_cover_empty_files_directories_unknown_metadata_and_unit_boundaries() {
         assert_eq!(size_text(&entry), label);
     }
 }
+
+#[test]
+fn clearing_resets_prefix_and_exact_tier_boundaries() {
+    use MatchKind::{Exact, Partial, Prefix};
+    let mut rows = Rows::new();
+    rows.append(vec![hit(Prefix, "pr_old"), hit(Partial, "pa_old")]);
+    rows.clear();
+    rows.append(vec![
+        hit(Partial, "pa1"),
+        hit(Prefix, "pr1"),
+        hit(Exact, "e1"),
+    ]);
+    rows.append(vec![hit(Prefix, "pr2"), hit(Exact, "e2")]);
+    assert_eq!(names(&rows), ["e1", "e2", "pr1", "pr2", "pa1"]);
+}

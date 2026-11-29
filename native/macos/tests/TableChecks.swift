@@ -156,20 +156,37 @@ func checkResultsTable(window: NSWindow, model: SearchModel, opened: () -> [URL]
     let (exact1, exact2, exact3) = (tierRow("e1", rank: 0), tierRow("e2", rank: 0), tierRow("e3", rank: 0))
     let (prefix1, prefix2, prefix3) = (tierRow("pr1", rank: 1), tierRow("pr2", rank: 1), tierRow("pr3", rank: 1))
     let (partial1, partial2) = (tierRow("pa1", rank: 2), tierRow("pa2", rank: 2))
-    let tiered = SearchModel()
-    tiered.append([partial1, prefix1, exact1])
-    tiered.moveSelection(by: 2)
-    guard tiered.rows.map(\.path) == [exact1.path, prefix1.path, partial1.path],
-          tiered.selection == prefix1.path
-    else { throw tableFailure("Expected exact before prefix before partial in first batch") }
-    tiered.append([partial2, exact2, prefix2])
-    tiered.append([prefix3, exact3])
-    guard tiered.rows.map(\.path) == [
-        exact1.path, exact2.path, exact3.path,
-        prefix1.path, prefix2.path, prefix3.path,
-        partial1.path, partial2.path,
-    ], tiered.selection == prefix1.path
-    else { throw tableFailure("Three-tier streaming order or selection failed") }
+    let firstBatchExpected = [exact1.path, prefix1.path, partial1.path]
+    for selectedOffset in 1...3 {
+        let tiered = SearchModel()
+        tiered.append([partial1, prefix1, exact1])
+        tiered.moveSelection(by: selectedOffset)
+        let selectedPath = firstBatchExpected[selectedOffset - 1]
+        guard tiered.rows.map(\.path) == firstBatchExpected,
+              tiered.selection == selectedPath
+        else { throw tableFailure("Expected exact before prefix before partial in first batch") }
+        tiered.append([partial2, exact2, prefix2])
+        tiered.append([prefix3, exact3])
+        guard tiered.rows.map(\.path) == [
+            exact1.path, exact2.path, exact3.path,
+            prefix1.path, prefix2.path, prefix3.path,
+            partial1.path, partial2.path,
+        ], tiered.selection == selectedPath
+        else { throw tableFailure("Three-tier streaming order or selection failed") }
+    }
+
+    // Resetting a SearchModel with non-zero prefixCount must reset the prefix boundary.
+    let resetModel = SearchModel()
+    resetModel.append([prefix1, partial1])
+    resetModel.query = "\0"
+    resetModel.query = ""
+    resetModel.append([partial2, prefix2, exact2])
+    resetModel.append([prefix3, exact3])
+    guard resetModel.rows.map(\.path) == [
+        exact2.path, exact3.path,
+        prefix2.path, prefix3.path,
+        partial2.path,
+    ] else { throw tableFailure("Resetting SearchModel did not reset prefixCount") }
 }
 
 @MainActor

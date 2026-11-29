@@ -125,6 +125,7 @@ mod tests {
             ("editor.desktop", MatchKind::Exact),
             ("urej", MatchKind::Prefix),
             ("suite-", MatchKind::Prefix),
+            ("editor", MatchKind::Prefix),
             ("valnik", MatchKind::Partial),
             ("writing", MatchKind::Partial),
             ("*editor.desktop", MatchKind::Partial),
@@ -155,5 +156,32 @@ mod tests {
         ));
         cancel.store(true, Ordering::Relaxed);
         assert!(search("").is_empty());
+    }
+
+    #[test]
+    fn classify_picks_best_rank_across_fields_regardless_of_order() {
+        let app = |display_name: &str, id: &str, filename: &str| DesktopApp {
+            id: id.into(),
+            path: Path::new("/apps").join(filename),
+            display_name: display_name.into(),
+            keywords: String::new(),
+            icon_names: Vec::new(),
+        };
+        let query = SearchQuery::parse("editor");
+        assert_eq!(
+            classify(&app("Text Editor", "editor.desktop", "x.desktop"), &query),
+            Some(MatchKind::Prefix)
+        );
+        assert_eq!(
+            classify(
+                &app("Editor Pro", "suite-editor.desktop", "my-editor.desktop"),
+                &query
+            ),
+            Some(MatchKind::Prefix)
+        );
+        assert_eq!(
+            classify(&app("Editor Pro", "suite-editor.desktop", "editor"), &query),
+            Some(MatchKind::Exact)
+        );
     }
 }

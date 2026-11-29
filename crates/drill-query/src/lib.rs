@@ -208,6 +208,7 @@ impl SearchQuery {
     }
 }
 
+/// Relevance tier of a filename match, ordered from strongest to weakest (`Exact < Prefix < Partial`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MatchKind {
     Exact,
@@ -336,6 +337,7 @@ mod tests {
 
     #[test]
     fn prepared_queries_handle_whitespace_and_rank_the_whole_filename() {
+        assert!(MatchKind::Exact < MatchKind::Prefix && MatchKind::Prefix < MatchKind::Partial);
         let query = SearchQuery::parse("  fuzzy:  röM.EXE  ");
         assert_eq!(query.classify("rom.exe"), Some(MatchKind::Exact));
         assert_eq!(query.classify("rom.exe.bak"), Some(MatchKind::Prefix));
@@ -350,6 +352,20 @@ mod tests {
         );
         assert_eq!(
             SearchQuery::parse("glob:rom*").classify("rom.exe"),
+            Some(MatchKind::Partial)
+        );
+        assert_eq!(
+            SearchQuery::parse("regex:^rom").classify("rom.exe"),
+            Some(MatchKind::Partial)
+        );
+        let multi = SearchQuery::parse("project notes");
+        assert_eq!(multi.classify("Project Notes.txt"), Some(MatchKind::Prefix));
+        assert_eq!(
+            multi.classify("My Project Notes.txt"),
+            Some(MatchKind::Partial)
+        );
+        assert_eq!(
+            multi.classify("Notes Project.txt"),
             Some(MatchKind::Partial)
         );
         for text in [

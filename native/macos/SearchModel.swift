@@ -364,7 +364,10 @@ final class SearchModel: ObservableObject {
                 rows.insert(contentsOf: prefix, at: exactCount + prefixCount)
                 prefixCount += prefix.count
             }
-            rows.append(contentsOf: batch.filter { $0.rank >= 2 })
+            let partial = batch.filter { $0.rank >= 2 }
+            if !partial.isEmpty {
+                rows.append(contentsOf: partial)
+            }
         }
     }
 }
