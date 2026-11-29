@@ -452,6 +452,11 @@ impl Search {
             if startup_cancel.load(Ordering::Relaxed) {
                 break;
             }
+            let path = if query.matches_path() && path.is_relative() {
+                std::path::absolute(&path).unwrap_or(path)
+            } else {
+                path
+            };
             let Ok(canonical) = fs::canonicalize(&path) else {
                 continue;
             };
@@ -549,6 +554,8 @@ impl Search {
                                 .is_some_and(|stem| query.exact_stem(&stem.to_string_lossy()))
                         {
                             Some(MatchKind::Exact)
+                        } else if query.matches_path() {
+                            query.classify_path(&path.to_string_lossy())
                         } else {
                             query.classify(&name)
                         };
@@ -1222,5 +1229,134 @@ mod tests {
         ));
         wait_until_done(&disconnected_search);
         assert_work_quiescent(&disconnected_search);
+    }
+
+    fn collect_sorted_paths(
+        query: &str,
+        root: &Path,
+        filter: FileFilter,
+    ) -> Vec<(MatchKind, PathBuf)> {
+        let search = Search::start_filtered(
+            SearchQuery::parse(query),
+            vec![root.to_path_buf()],
+            Arc::new(AtomicBool::new(false)),
+            filter,
+        );
+        let mut found = Vec::new();
+        loop {
+            match search
+                .receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+            {
+                Ok((kind, entry)) => found.push((kind, entry.path)),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("{query:?} did not complete within five seconds")
+                }
+            }
+        }
+        found.sort_by(|a, b| a.1.cmp(&b.1));
+        found
+    }
+
+    #[test]
+    fn path_aware_globs_match_full_paths_while_filename_globs_match_names() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        let docs_report = root.join("docs/report.txt");
+        let docs_old_report = root.join("docs/old-report.txt");
+        let mydocs_report = root.join("mydocs/report.txt");
+        let other_report = root.join("other/report.txt");
+        let nested_report = root.join("docs/nested/report.txt");
+        for path in [
+            &docs_report,
+            &docs_old_report,
+            &mydocs_report,
+            &other_report,
+            &nested_report,
+        ] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x").unwrap();
+        }
+        let paths = |query: &str| -> Vec<PathBuf> {
+            collect_sorted_paths(query, root, FileFilter::All)
+                .into_iter()
+                .map(|(_, path)| path)
+                .collect()
+        };
+        let sorted = |mut items: Vec<PathBuf>| {
+            items.sort();
+            items
+        };
+
+        assert_eq!(paths("glob:**/docs/report.txt"), vec![docs_report.clone()]);
+        assert_eq!(paths("glob:docs/report.txt"), vec![docs_report.clone()]);
+        assert_eq!(
+            paths("docs/*.txt"),
+            sorted(vec![docs_report.clone(), docs_old_report.clone()])
+        );
+        assert_eq!(
+            paths("glob:**/docs/**/report.txt"),
+            sorted(vec![docs_report.clone(), nested_report.clone()])
+        );
+        assert_eq!(
+            paths("*.txt"),
+            sorted(vec![
+                docs_report.clone(),
+                docs_old_report,
+                mydocs_report.clone(),
+                other_report.clone(),
+                nested_report.clone(),
+            ])
+        );
+        assert_eq!(paths("glob:/**/docs/report.txt"), vec![docs_report.clone()]);
+        assert_eq!(
+            paths("glob:/**/report.txt"),
+            sorted(vec![
+                docs_report,
+                mydocs_report,
+                other_report,
+                nested_report,
+            ])
+        );
+    }
+
+    #[test]
+    fn rooted_globs_match_under_relative_search_roots() {
+        let directory = super::test_directory::private_temp_dir_in(Path::new("."));
+        let file = directory.path().join("drill-glob-report.txt");
+        fs::write(&file, []).unwrap();
+        assert_eq!(
+            collect_sorted_paths(
+                "glob:/**/drill-glob-report.txt",
+                directory.path(),
+                FileFilter::All
+            ),
+            [(MatchKind::Partial, std::path::absolute(file).unwrap())]
+        );
+    }
+
+    #[test]
+    fn app_filters_support_path_aware_globs() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        let apps_bundle = root.join("apps/Real.APP");
+        let other_bundle = root.join("other/Skip.APP");
+        for bundle in [&apps_bundle, &other_bundle] {
+            fs::create_dir_all(bundle.join("Contents")).unwrap();
+        }
+        let apps_exe = root.join("apps/Real.EXE");
+        let other_exe = root.join("other/Skip.EXE");
+        for exe in [&apps_exe, &other_exe] {
+            fs::write(exe, []).unwrap();
+        }
+        assert_eq!(
+            collect_sorted_paths("apps/*.app", root, FileFilter::MacBundles),
+            vec![(MatchKind::Partial, apps_bundle)]
+        );
+        assert_eq!(
+            collect_sorted_paths("glob:**/apps/*.exe", root, FileFilter::WindowsExecutables),
+            vec![(MatchKind::Partial, apps_exe)]
+        );
     }
 }

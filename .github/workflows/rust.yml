@@ -245,7 +245,7 @@ jobs:
       - name: Verify Windows read-only volume policy and icon fallbacks
         run: .\drill-icon-path.exe
       - name: Test search, shell adapters, icons and desktop model with MSVC
-        run: cargo test --locked --no-fail-fast -p drill -p drill-core -p drill-windows -p drill-desktop -p drill-icons --all-features
+        run: cargo test --locked --no-fail-fast -p drill -p drill-core -p drill-query -p drill-windows -p drill-desktop -p drill-icons --all-features
       - name: Drive the packaged Win32 app on native Windows
         run: |
           Expand-Archive dist/Drill-windows-x86_64.zip -DestinationPath dist/packaged

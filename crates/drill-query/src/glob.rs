@@ -1,4 +1,4 @@
-//! Filename glob syntax compiled to an anchored Rust regular expression.
+//! Filename and path glob syntax compiled to an anchored Rust regular expression.
 
 use std::collections::VecDeque;
 
@@ -16,7 +16,61 @@ const MAX_FIXED_SIZE: usize = 65_536;
 const LITERAL_ESCAPES: &str = "?*$:<>()[]{},";
 type Error = &'static str;
 
-pub(super) fn compile(pattern: &str) -> Result<Regex, Error> {
+pub(super) struct CompiledGlob {
+    regex: Regex,
+    path_glob: Option<PathGlob>,
+}
+
+struct PathGlob {
+    regex: Regex,
+    #[cfg(windows)]
+    rooted: bool,
+}
+
+impl CompiledGlob {
+    pub(super) fn matches_path(&self) -> bool {
+        self.path_glob.is_some()
+    }
+
+    pub(super) fn is_match(&self, input: &str, full_path: bool) -> bool {
+        if let Some(glob) = self.path_glob.as_ref().filter(|_| full_path) {
+            #[cfg(windows)]
+            let input = if glob.rooted {
+                windows_volume_relative_path(input)
+            } else {
+                input
+            };
+            return glob.regex.is_match(&normalized(input));
+        }
+        self.regex.is_match(&normalized(input))
+    }
+}
+
+#[cfg(windows)]
+fn windows_volume_relative_path(path: &str) -> &str {
+    use std::path::{Component, Path};
+
+    let mut components = Path::new(path).components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return path;
+    };
+    if !matches!(components.next(), Some(Component::RootDir)) {
+        return path;
+    }
+    let remainder = &path[prefix.as_os_str().len()..];
+    if remainder.is_empty() {
+        // Windows can treat a share prefix itself as a rooted path.
+        "/"
+    } else {
+        remainder
+    }
+}
+
+fn compile_regex(expression: &str) -> Result<Regex, Error> {
+    Regex::new(expression).map_err(|_| "pattern is too large to compile")
+}
+
+pub(super) fn compile(pattern: &str) -> Result<CompiledGlob, Error> {
     // Removing combining marks can change which character a backslash escapes.
     // Preserve the input limit before parsing the normalized expression.
     let mut depth = 0_usize;
@@ -46,10 +100,26 @@ pub(super) fn compile(pattern: &str) -> Result<Regex, Error> {
     }
     .sequence("", 0)?;
     validate(&tokens)?;
-    let mut expression = String::from(r"\A");
-    encode(&tokens, &mut expression, None);
-    expression.push_str(r"\z");
-    Regex::new(&expression).map_err(|_| "pattern is too large to compile")
+    let mut body = String::new();
+    encode(&tokens, &mut body, None);
+    let regex = compile_regex(&format!(r"\A{body}\z"))?;
+    let path_glob = if has_path_boundary(&tokens) {
+        let rooted = is_rooted(&tokens);
+        // Path prefixes and trees can span components containing newlines.
+        let expression = if rooted {
+            format!(r"(?s)\A{body}\z")
+        } else {
+            format!(r"(?s)\A(?:.*[{SEPARATORS}])?{body}\z")
+        };
+        Some(PathGlob {
+            regex: compile_regex(&expression)?,
+            #[cfg(windows)]
+            rooted,
+        })
+    } else {
+        None
+    };
+    Ok(CompiledGlob { regex, path_glob })
 }
 
 type Sequence = Vec<Token>;
@@ -310,6 +380,23 @@ impl Token {
     }
 }
 
+fn has_path_boundary(tokens: &[Token]) -> bool {
+    tokens.iter().any(|token| match token {
+        Token::Separator | Token::Tree { .. } => true,
+        Token::Alternatives(branches) => branches.iter().any(|branch| has_path_boundary(branch)),
+        Token::Repeat(branch, _, _) => has_path_boundary(branch),
+        Token::Literal(..) | Token::Class(_) | Token::One | Token::Many { .. } => false,
+    })
+}
+
+fn is_rooted(tokens: &[Token]) -> bool {
+    tokens.first().is_some_and(|token| {
+        token.edge_matches(true, |t| {
+            matches!(t, Token::Separator | Token::Tree { rooted: true })
+        })
+    })
+}
+
 fn branch_edge(branch: &[Token], start: bool) -> Option<&Token> {
     if start {
         branch.first()
@@ -454,10 +541,14 @@ fn encode(tokens: &[Token], out: &mut String, outer: Option<(bool, bool)>) {
                 let outer_first = outer.is_none_or(|(first, _)| first);
                 let outer_last = outer.is_none_or(|(_, last)| last);
                 if first && last {
-                    out.push_str(".*");
+                    if *rooted {
+                        write!(out, "[{SEPARATORS}].*").unwrap();
+                    } else {
+                        out.push_str(".*");
+                    }
                 } else if first && outer_first {
                     if *rooted {
-                        write!(out, "[{SEPARATORS}].*[{SEPARATORS}]?").unwrap();
+                        write!(out, "[{SEPARATORS}](?:.*[{SEPARATORS}])?").unwrap();
                     } else {
                         write!(out, "(?:[{SEPARATORS}]?|.*[{SEPARATORS}])").unwrap();
                     }

@@ -261,7 +261,8 @@ void drill_gtk_show_syntax(DrillGtkPanels *panels) {
     section(body, "<b>Fuzzy words</b>\nEach query word must resemble a word in the name. "
                   "Use this for approximate spellings. Matching ignores case and accents.\n"
                   "<tt>fuzzy:projecx notes</tt>");
-    section(body, "<b>Wildcards</b>\nMatch the whole name. An asterisk (*) matches any number "
+    section(body, "<b>Wildcards</b>\nMatch the whole name, or the full path if the pattern contains / or **. "
+                  "An asterisk (*) matches any number "
                   "of characters, a question mark (?) matches one, [0-9] matches a digit, "
                   "and {jpg,png} offers alternatives. Matching ignores case and accents. "
                   "Use a backslash to escape a wildcard.\n"
