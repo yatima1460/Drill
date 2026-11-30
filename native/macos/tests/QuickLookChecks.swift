@@ -13,7 +13,7 @@ func checkNativeQuickLook(window: NSWindow, expected: URL) throws {
         context: nil, eventNumber: 1, clickCount: 1, pressure: 1
     ), let menu = table.menu(for: event), menu.items.count > 1,
        menu.items[1].title == "Preview" else { throw WindowFailure("Missing row preview menu item") }
-    guard let press = table.gestureRecognizers.first as? NSPressGestureRecognizer,
+    guard let press = table.gestureRecognizers.first(where: { $0.delegate === table }),
           let down = NSEvent.mouseEvent(
               with: .leftMouseDown, location: location, modifierFlags: [],
               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
