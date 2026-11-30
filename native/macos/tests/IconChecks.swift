@@ -144,14 +144,17 @@ func exerciseResultIcons() throws {
     let movies = manager.temporaryDirectory.appendingPathComponent("DrillMovies-\(UUID())", isDirectory: true)
     try manager.createDirectory(at: movies, withIntermediateDirectories: false)
     defer { try? manager.removeItem(at: movies) }
-    guard let colors = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 96, pixelsHigh: 48,
-                                        bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
-                                        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else {
+    guard let canvas = CGContext(data: nil, width: 96, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
+                                 space: CGColorSpaceCreateDeviceRGB(),
+                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
         throw IconFailure(message: "Could not allocate the image thumbnail fixture")
     }
-    for y in 0..<48 {
-        for x in 0..<96 { colors.setColor(x < 48 ? .red : .cyan, atX: x, y: y) }
-    }
+    canvas.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+    canvas.fill(CGRect(x: 0, y: 0, width: 48, height: 48))
+    canvas.setFillColor(red: 0, green: 1, blue: 1, alpha: 1)
+    canvas.fill(CGRect(x: 48, y: 0, width: 48, height: 48))
+    guard let image = canvas.makeImage() else { throw IconFailure(message: "Could not draw the image fixture") }
+    let colors = NSBitmapImageRep(cgImage: image)
     for (ext, format) in [("PNG", NSBitmapImageRep.FileType.png), ("jpg", .jpeg)] {
         guard let data = colors.representation(using: format, properties: [:]) else {
             throw IconFailure(message: "Could not encode the image thumbnail fixture")
@@ -164,7 +167,7 @@ func exerciseResultIcons() throws {
     try driver.wait("Did not find the image thumbnail fixtures") { imageModel.phase == .finished }
     try require(imageModel.rows.count == 2, "The search should find both image thumbnail fixtures")
     for row in imageModel.rows {
-        try wait(mount(ResultIcon(row: row)), "An image result should show its content without stretching it",
+        try wait(mount(ResultIcon(row: row)), "The \(row.name) result should show its content without stretching it",
                  until: showsWidescreenColors)
     }
     let invalidPNG = movies.appendingPathComponent("invalid.png")
