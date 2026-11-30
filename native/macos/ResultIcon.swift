@@ -151,7 +151,7 @@ private final class IconRead: Operation, @unchecked Sendable {
     }
 }
 
-func inspectFileIconAvailability(_ path: Data) -> FileIconAvailability {
+let inspectFileIconAvailability: @Sendable (Data) -> FileIconAvailability = { path in
     var name = path
     name.append(0)
     var info = stat()
