@@ -141,6 +141,23 @@ func exerciseResultIcons() throws {
     }
     try wait(rowWindow(mp4.path), "An MP4 should show its video frame without stretching it",
              until: showsWidescreenColors)
+    let gif = URL(fileURLWithPath: "native/macos/tests/fixtures/drill-animated.GIF")
+    let gifWindow = rowWindow(gif.path)
+    func gifCenter(_ png: Data) -> NSColor? {
+        guard let image = NSBitmapImageRep(data: png) else { return nil }
+        return image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh / 2)?.usingColorSpace(.deviceRGB)
+    }
+    func redFrame(_ png: Data) -> Bool {
+        guard let color = gifCenter(png) else { return false }
+        return color.redComponent - color.blueComponent > 0.4
+    }
+    try wait(gifWindow, "The GIF should present its first frame", until: redFrame)
+    try wait(gifWindow, "The GIF should advance to the cyan frame") {
+        guard let color = gifCenter($0) else { return false }
+        return color.blueComponent - color.redComponent > 0.25 && color.greenComponent > 0.6
+    }
+    try wait(gifWindow, "The GIF should loop back to its first frame", until: redFrame)
+
     let movies = manager.temporaryDirectory.appendingPathComponent("DrillMovies-\(UUID())", isDirectory: true)
     try manager.createDirectory(at: movies, withIntermediateDirectories: false)
     defer { try? manager.removeItem(at: movies) }

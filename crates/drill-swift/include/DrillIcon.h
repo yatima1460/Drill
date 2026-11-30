@@ -19,6 +19,15 @@ enum { DRILL_ICON_SIDE = 32, DRILL_ICON_RGBA_BYTES = 4096 };
 bool drill_decode_icon(const uint8_t *path, size_t path_len,
                        uint8_t *rgba, size_t rgba_len);
 
+enum { DRILL_GIF_MAX_FRAMES = 32, DRILL_GIF_OUTPUT_BYTES = 8 + DRILL_GIF_MAX_FRAMES * (4 + DRILL_ICON_RGBA_BYTES) };
+
+/* Same borrowing rules as drill_decode_icon. Return 0 on failure. On success,
+ * return bytes written: two little-endian uint32_t values (frame count and
+ * extra repetitions, UINT32_MAX for infinite), followed by each frame's
+ * little-endian uint32_t millisecond delay and DRILL_ICON_RGBA_BYTES pixels. */
+size_t drill_decode_gif(const uint8_t *path, size_t path_len,
+                       uint8_t *output, size_t capacity);
+
 #ifdef __cplusplus
 }
 #endif

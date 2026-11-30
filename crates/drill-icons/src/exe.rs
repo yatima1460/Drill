@@ -23,10 +23,9 @@ impl Decoder {
         let limits = crate::guest_limits();
         let mut store = Store::new(self.module.engine(), limits);
         store.limiter(|limits: &mut StoreLimits| limits);
-        let fuel = if export == "decode_icns" {
-            ICNS_FUEL
-        } else {
-            PE_FUEL
+        let fuel = match export {
+            "decode_icns" | "decode_gif" => ICNS_FUEL,
+            _ => PE_FUEL,
         };
         store.set_fuel(fuel).ok()?;
         let linker = Linker::new(self.module.engine());
@@ -47,7 +46,18 @@ impl Decoder {
         if output == 0 {
             return None;
         }
-        let mut pixels = vec![0; RGBA_BYTES];
+        let length = if export == "decode_gif" {
+            let mut header = [0; 4];
+            memory.read(&store, output as usize, &mut header).ok()?;
+            let frames = u32::from_le_bytes(header) as usize;
+            if !(2..=crate::GIF_MAX_FRAMES).contains(&frames) {
+                return None;
+            }
+            8 + frames * (4 + RGBA_BYTES)
+        } else {
+            RGBA_BYTES
+        };
+        let mut pixels = vec![0; length];
         memory.read(&store, output as usize, &mut pixels).ok()?;
         Some(pixels)
     }

@@ -48,6 +48,7 @@ enum FileIconAvailability: Sendable {
 private struct IconArtwork {
     let image: CGImage?
     let availability: FileIconAvailability
+    var animation: AnimatedIcon?
 }
 
 private struct IconRequest: Equatable {
@@ -81,6 +82,10 @@ private final class IconRead: Operation, @unchecked Sendable {
 
         let artwork = autoreleasepool {
             let availability = canInspect ? inspect(request.path) : .unavailable
+            if !isCancelled, request.thumbnailVersion?.type == .gif, case .localFile = availability,
+               let animation = AnimatedIcon.decodeGIF(request.path) {
+                return IconArtwork(image: nil, availability: availability, animation: animation)
+            }
             return IconArtwork(image: image(for: availability), availability: availability)
         }
         guard !isCancelled else { return }
@@ -227,7 +232,9 @@ struct ResultIcon: View {
         let request = self.request
         let artwork = result?.request == request ? result?.artwork : nil
         let icon = Group {
-            if let image = artwork?.image {
+            if let animation = artwork?.animation {
+                AnimatedResultIcon(animation: animation).id(animation.id)
+            } else if let image = artwork?.image {
                 Image(decorative: image, scale: 2).resizable().scaledToFit()
             } else {
                 Image(systemName: row.isDirectory ? "folder" : "doc").foregroundStyle(.secondary)
