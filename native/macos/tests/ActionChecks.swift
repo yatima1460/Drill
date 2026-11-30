@@ -37,7 +37,7 @@ func checkResultActions() throws {
     let folder = try row(Data(folderURL.path.utf8), directory: true)
     let file = try row(Data(fileURL.path.utf8), directory: false)
 
-    var opened: [URL] = [], revealed: [URL] = [], appTargets: [URL] = [], chosenApps: [URL] = []
+    var opened: [URL] = [], previewed: [URL] = [], revealed: [URL] = [], appTargets: [URL] = [], chosenApps: [URL] = []
     var errors: [Error] = []
     let model = SearchModel(root: root) { opened.append($0) }
     let editor = root.appendingPathComponent("Editor.app", isDirectory: true)
@@ -52,9 +52,9 @@ func checkResultActions() throws {
     actions.pasteboard = pasteboard
     actions.presentError = { errors.append($0) }
 
-    let menu = actions.makeMenu(for: file, model: model)
+    let menu = actions.makeMenu(for: file, model: model) { previewed.append($0) }
     let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
-    try require(titles == ["Open", "Open With…", "Reveal in Finder", "Open Terminal Here",
+    try require(titles == ["Open", "Preview", "Open With…", "Reveal in Finder", "Open Terminal Here",
                            "Copy Full Path", "Copy Date", "Copy Size"], "Unexpected Files commands: \(titles)")
     func renderedIcon(_ image: NSImage) -> Data? {
         let size = NSSize(width: 16, height: 16)
@@ -93,10 +93,12 @@ func checkResultActions() throws {
     // Changing selection after the menu opens must leave every command bound to the clicked row.
     model.selection = folder.path
     try invoke("Open", in: menu)
+    try invoke("Preview", in: menu)
     try invoke("Open With…", in: menu)
     try invoke("Reveal in Finder", in: menu)
     try invoke("Open Terminal Here", in: menu)
-    try require(opened == [file.url] && revealed == [file.url], "Open/Reveal targeted a different result")
+    try require(opened == [file.url] && previewed == [file.url] && revealed == [file.url],
+                "Open, Preview or Reveal targeted a different result")
     try require(appTargets == [file.url, folder.url] && chosenApps == [editor, terminal],
                 "The editor needs the exact file URL and Terminal needs its parent")
     for (title, value) in [("Copy Full Path", file.displayPath), ("Copy Date", file.dateText), ("Copy Size", file.sizeText)] {
@@ -106,7 +108,7 @@ func checkResultActions() throws {
 
     actions.chooseApplication = { nil }
     model.mode = .apps
-    let folderMenu = actions.makeMenu(for: folder, model: model)
+    let folderMenu = actions.makeMenu(for: folder, model: model) { previewed.append($0) }
     try invoke("Launch", in: folderMenu)
     try invoke("Open With…", in: folderMenu)
     try invoke("Open Terminal Here", in: folderMenu)
@@ -115,7 +117,7 @@ func checkResultActions() throws {
     model.mode = .files
 
     let rawFile = try row(folder.path + Data([0x2f, 0xff]), directory: false)
-    try invoke("Open Terminal Here", in: actions.makeMenu(for: rawFile, model: model))
+    try invoke("Open Terminal Here", in: actions.makeMenu(for: rawFile, model: model) { previewed.append($0) })
     try require(appTargets.last == folder.url && errors.isEmpty, "Could not open parent of a non-UTF-8 filename")
 
     try manager.removeItem(at: folderURL)

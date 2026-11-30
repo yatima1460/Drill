@@ -6,6 +6,7 @@ const PE_FUEL: u64 = 80_000_000;
 // Some ICNS files contain only a 1024px PNG. Inflating and resizing the
 // single frame in LM Studio's icon used 328 million fuel on the shipped guest.
 const ICNS_FUEL: u64 = 400_000_000;
+const GIF_FUEL: u64 = 6_000_000_000;
 
 pub(super) struct Decoder {
     module: Module,
@@ -20,13 +21,17 @@ impl Decoder {
         Some(Self { module })
     }
     pub(super) fn decode(&self, bytes: &[u8], export: &'static str) -> Option<Vec<u8>> {
-        let limits = crate::guest_limits();
+        let limits = crate::guest_limits(if export == "decode_gif" {
+            128 << 20
+        } else {
+            64 << 20
+        });
         let mut store = Store::new(self.module.engine(), limits);
         store.limiter(|limits: &mut StoreLimits| limits);
-        let fuel = if export == "decode_icns" {
-            ICNS_FUEL
-        } else {
-            PE_FUEL
+        let fuel = match export {
+            "decode_gif" => GIF_FUEL,
+            "decode_icns" => ICNS_FUEL,
+            _ => PE_FUEL,
         };
         store.set_fuel(fuel).ok()?;
         let linker = Linker::new(self.module.engine());
@@ -47,7 +52,18 @@ impl Decoder {
         if output == 0 {
             return None;
         }
-        let mut pixels = vec![0; RGBA_BYTES];
+        let length = if export == "decode_gif" {
+            let mut header = [0; 4];
+            memory.read(&store, output as usize, &mut header).ok()?;
+            let frames = u32::from_le_bytes(header) as usize;
+            if !(1..=crate::GIF_MAX_FRAMES).contains(&frames) {
+                return None;
+            }
+            8 + frames * (4 + RGBA_BYTES)
+        } else {
+            RGBA_BYTES
+        };
+        let mut pixels = vec![0; length];
         memory.read(&store, output as usize, &mut pixels).ok()?;
         Some(pixels)
     }

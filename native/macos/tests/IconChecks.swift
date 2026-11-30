@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -53,12 +54,13 @@ func exerciseResultIcons() throws {
         return try snapshot(reference)
     }
 
-    func rowWindow(_ path: String, directory: Bool = false,
-                   inspect: @escaping @Sendable (Data) -> FileIconAvailability = inspectFileIconAvailability) -> NSWindow {
+    func rowWindow(_ path: String, directory: Bool = false, reduceMotion: Bool = false,
+                   inspect: @escaping @Sendable (Data) -> FileIconAvailability = inspectFileIconAvailability,
+                   decodeGIF: @escaping @Sendable (Data) -> AnimatedIcon? = { AnimatedIcon.decodeGIF($0) }) -> NSWindow {
         let url = URL(fileURLWithPath: path, isDirectory: directory)
         let row = SearchRow(url: url, path: Data(url.path.utf8), name: url.lastPathComponent, rank: 0,
                             isDirectory: directory, size: nil, modifiedSeconds: nil, modifiedNanos: 0)
-        return mount(ResultIcon(row: row, inspect: inspect))
+        return mount(ResultIcon(row: row, inspect: inspect, reduceMotionOverride: reduceMotion, decodeGIF: decodeGIF))
     }
 
     @discardableResult
@@ -127,7 +129,7 @@ func exerciseResultIcons() throws {
 
     // A three-second, 2:1 H.264 fixture with orange and cyan halves.
     let mp4 = URL(fileURLWithPath: "native/macos/tests/fixtures/drill-thumbnail.MP4")
-    try wait(rowWindow(mp4.path), "An MP4 should show its video frame without stretching it") { png in
+    func showsWidescreenColors(_ png: Data) -> Bool {
         guard let bitmap = NSBitmapImageRep(data: png) else { return false }
         let x = bitmap.pixelsWide / 4
         let y = bitmap.pixelsHigh / 2
@@ -139,9 +141,99 @@ func exerciseResultIcons() throws {
             && right.greenComponent - right.redComponent > 0.2
             && top.alphaComponent < 0.1
     }
+    try wait(rowWindow(mp4.path), "An MP4 should show its video frame without stretching it",
+             until: showsWidescreenColors)
+    let gif = URL(fileURLWithPath: "tools/exe-icon-wasm/tests/fixtures/drill-animated.GIF")
+    let reopenedGIF = manager.temporaryDirectory.appendingPathComponent("drill-gif-cache-\(UUID()).gif")
+    try manager.copyItem(at: gif, to: reopenedGIF)
+    defer { try? manager.removeItem(at: reopenedGIF) }
+    let decodeCount = OSAllocatedUnfairLock(initialState: 0)
+    let decode: @Sendable (Data) -> AnimatedIcon? = { path in
+        decodeCount.withLock { $0 += 1 }
+        return AnimatedIcon.decodeGIF(path)
+    }
+    let gifWindow = rowWindow(reopenedGIF.path, decodeGIF: decode)
+    func gifCenter(_ png: Data) -> NSColor? {
+        guard let image = NSBitmapImageRep(data: png) else { return nil }
+        return image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh / 2)?.usingColorSpace(.deviceRGB)
+    }
+    func redFrame(_ png: Data) -> Bool {
+        guard let color = gifCenter(png) else { return false }
+        return color.redComponent - color.blueComponent > 0.4
+    }
+    try wait(gifWindow, "The GIF should present its first frame", until: redFrame)
+    try wait(gifWindow, "The GIF should advance to the cyan frame") {
+        guard let color = gifCenter($0) else { return false }
+        return color.blueComponent - color.redComponent > 0.25 && color.greenComponent > 0.6
+    }
+    try wait(gifWindow, "The GIF should loop back to its first frame", until: redFrame)
+    gifWindow.contentView = nil
+    let stillGIF = rowWindow(reopenedGIF.path, reduceMotion: true, decodeGIF: decode)
+    try wait(stillGIF, "Reduce Motion should show the first GIF frame", until: redFrame)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.4))
+    let stillFrame = try snapshot(stillGIF)
+    try require(redFrame(stillFrame), "Reduce Motion should keep the GIF still")
+    try require(decodeCount.withLock { $0 } == 1, "Remounting a GIF should reuse the decoded frames")
+    do {
+        let file = try FileHandle(forWritingTo: reopenedGIF)
+        defer { try? file.close() }
+        try file.seekToEnd()
+        try file.write(contentsOf: Data([0]))
+    }
+    let changedGIF = rowWindow(reopenedGIF.path, reduceMotion: true, decodeGIF: decode)
+    try wait(changedGIF, "A same-path edit should refresh the GIF preview", until: redFrame)
+    try require(decodeCount.withLock { $0 } == 2, "Changed files should miss the frame cache")
+    if let animation = AnimatedIcon.decodeGIF(Data(gif.path.utf8)) {
+        let frameBytes = animation.frames.reduce(0) { $0 + $1.image.bytesPerRow * $1.image.height }
+        let cache = GIFFrameCache(byteLimit: (frameBytes + 256 * animation.frames.count) * 2, entryLimit: 3)
+        let sample = ResidentFileVersion(stat())
+        let keys = (0..<3).map { GIFFrameCache.Key(path: Data([UInt8($0)]), version: sample) }
+        cache.insert(animation, for: keys[0])
+        cache.insert(animation, for: keys[1])
+        _ = cache.animation(for: keys[0])
+        cache.insert(animation, for: keys[2])
+        try require(cache.animation(for: keys[0]) != nil && cache.animation(for: keys[1]) == nil
+                    && cache.animation(for: keys[2]) != nil, "A full cache should evict the least recently used GIF")
+    } else {
+        throw IconFailure(message: "Could not decode the GIF cache fixture")
+    }
+
+
+
     let movies = manager.temporaryDirectory.appendingPathComponent("DrillMovies-\(UUID())", isDirectory: true)
     try manager.createDirectory(at: movies, withIntermediateDirectories: false)
     defer { try? manager.removeItem(at: movies) }
+    guard let canvas = CGContext(data: nil, width: 96, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
+                                 space: CGColorSpaceCreateDeviceRGB(),
+                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+        throw IconFailure(message: "Could not allocate the image thumbnail fixture")
+    }
+    canvas.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+    canvas.fill(CGRect(x: 0, y: 0, width: 48, height: 48))
+    canvas.setFillColor(red: 0, green: 1, blue: 1, alpha: 1)
+    canvas.fill(CGRect(x: 48, y: 0, width: 48, height: 48))
+    guard let image = canvas.makeImage() else { throw IconFailure(message: "Could not draw the image fixture") }
+    let colors = NSBitmapImageRep(cgImage: image)
+    for (ext, format) in [("PNG", NSBitmapImageRep.FileType.png), ("jpg", .jpeg)] {
+        guard let data = colors.representation(using: format, properties: [:]) else {
+            throw IconFailure(message: "Could not encode the image thumbnail fixture")
+        }
+        try data.write(to: movies.appendingPathComponent("thumbnail-example.\(ext)"))
+    }
+    let imageModel = SearchModel(root: movies)
+    imageModel.query = "thumbnail-example"
+    let driver = WindowDriver(window: tableWindow)
+    try driver.wait("Did not find the image thumbnail fixtures") { imageModel.phase == .finished }
+    try require(imageModel.rows.count == 2, "The search should find both image thumbnail fixtures")
+    for row in imageModel.rows {
+        try wait(mount(ResultIcon(row: row)), "The \(row.name) result should show its content without stretching it",
+                 until: showsWidescreenColors)
+    }
+    let invalidPNG = movies.appendingPathComponent("invalid.png")
+    try Data("invalid image".utf8).write(to: invalidPNG)
+    let pngArt = try nativeReference(NSWorkspace.shared.icon(for: .png))
+    try wait(rowWindow(invalidPNG.path), "An invalid PNG should show the PNG file type icon") { $0 == pngArt }
+
     let invalid = movies.appendingPathComponent("invalid.mp4")
     try Data("invalid movie".utf8).write(to: invalid)
     let link = movies.appendingPathComponent("link.mp4")
@@ -151,7 +243,7 @@ func exerciseResultIcons() throws {
     try require(iCloud.downloadHelp == "This file is stored in iCloud and hasn’t been downloaded.",
                 "An iCloud placeholder should explain the cloud badge")
     let offline = FileIconAvailability.dataless(inICloud: false)
-    try require(FileIconAvailability.localFile.downloadHelp == nil
+    try require(FileIconAvailability.localFile(ResidentFileVersion(stat())).downloadHelp == nil
                 && offline.downloadHelp == "This file hasn’t been downloaded to this Mac.",
                 "Offline tooltips should name iCloud only when macOS identifies the provider")
     let placeholderArt = try snapshot(mount(Image(systemName: "doc").foregroundStyle(.secondary)
@@ -159,10 +251,49 @@ func exerciseResultIcons() throws {
     try wait(rowWindow(mp4.path, inspect: { _ in iCloud }), "iCloud files should show a badge over their file icon") {
         $0 != movieArt && $0 != placeholderArt
     }
+    let gifArt = try nativeReference(NSWorkspace.shared.icon(for: .gif))
+    let staticGIF = movies.appendingPathComponent("single-frame.gif")
+    // A 1 × 1 red GIF with one image block.
+    guard let staticBytes = Data(base64Encoded: "R0lGODlhAQABAIAAAP8AAAAAACwAAAAAAQABAAACAkQBADs=") else {
+        throw IconFailure(message: "Could not construct the single-frame GIF fixture")
+    }
+    try staticBytes.write(to: staticGIF)
+    try wait(rowWindow(staticGIF.path), "A single-frame GIF should render its sandboxed frame", until: redFrame)
+    let rejectedGIF = movies.appendingPathComponent("rejected.gif")
+    try manager.copyItem(at: gif, to: rejectedGIF)
+    try wait(rowWindow(rejectedGIF.path, decodeGIF: { _ in nil }),
+             "A rejected GIF should retain the file-type icon") { $0 == gifArt }
+    let cloudGIF = rowWindow(reopenedGIF.path, inspect: { _ in iCloud }, decodeGIF: decode)
+    try wait(cloudGIF, "An offloaded GIF must show its cloud badge even if frames are cached") {
+        $0 != gifArt && $0 != placeholderArt && !redFrame($0)
+    }
+    try require(decodeCount.withLock { $0 } == 2, "An offloaded GIF must not decode")
+    let offloadedDuringRead = movies.appendingPathComponent("offloaded-during-read.gif")
+    try manager.copyItem(at: gif, to: offloadedDuringRead)
+    let offloaded = OSAllocatedUnfairLock(initialState: false)
+    let stale = rowWindow(offloadedDuringRead.path, inspect: { path in
+        offloaded.withLock { $0 } ? iCloud : inspectFileIconAvailability(path)
+    }, decodeGIF: { _ in
+        offloaded.withLock { $0 = true }
+        return nil
+    })
+    try wait(stale, "A failed decode must recheck residency before falling back") {
+        $0 != gifArt && $0 != placeholderArt && !redFrame($0)
+    }
     let pdf = movies.appendingPathComponent("offline.pdf")
     let pdfArt = try nativeReference(NSWorkspace.shared.icon(for: .pdf))
     try wait(rowWindow(pdf.path, inspect: { _ in offline }), "A dataless PDF should also show a badge") {
         $0 != pdfArt && $0 != placeholderArt
+    }
+    let png = movies.appendingPathComponent("thumbnail-example.PNG")
+    try wait(rowWindow(png.path, inspect: { _ in iCloud }), "A dataless PNG should show only its badged type icon") {
+        $0 != pngArt && $0 != placeholderArt && !showsWidescreenColors($0)
+    }
+    let imageFolder = movies.appendingPathComponent("folder.png", isDirectory: true)
+    try manager.createDirectory(at: imageFolder, withIntermediateDirectories: false)
+    let imageFolderArt = try nativeReference(NSWorkspace.shared.icon(forFile: imageFolder.path))
+    try wait(rowWindow(imageFolder.path, directory: true), "Folders named .png should show a folder icon") {
+        $0 == imageFolderArt
     }
     for file in [invalid, link] {
         try wait(rowWindow(file.path), "Unavailable video frames should show the movie icon") { $0 == movieArt }

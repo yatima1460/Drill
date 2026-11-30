@@ -59,7 +59,7 @@ impl Decoder {
             file_len,
             bytes_left: 8 << 20,
             reads_left: 2048,
-            limits: crate::guest_limits(),
+            limits: crate::guest_limits(64 << 20),
         };
         let mut store = Store::new(self.module.engine(), input);
         store.limiter(|input| &mut input.limits);

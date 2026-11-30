@@ -34,6 +34,39 @@ pub unsafe extern "C" fn drill_decode_icon(
     true
 }
 
+/// Decode the bounded GIF frame buffer documented in DrillIcon.h.
+///
+/// # Safety
+/// Valid non-null `path` and `output` buffers must be readable or writable for
+/// their respective lengths. They must not overlap or be accessed concurrently.
+#[cfg(target_os = "macos")]
+#[no_mangle]
+pub unsafe extern "C" fn drill_decode_gif(
+    path: *const u8,
+    path_len: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> usize {
+    if path.is_null()
+        || output.is_null()
+        || !(1..=4096).contains(&path_len)
+        || capacity != drill_icons::GIF_OUTPUT_BYTES
+    {
+        return 0;
+    }
+    // SAFETY: the bounded path_len bytes are borrowed from the caller.
+    let path = unsafe { std::slice::from_raw_parts(path, path_len) };
+    let Some(pixels) = drill_icons::decode_gif(Path::new(OsStr::from_bytes(path))) else {
+        return 0;
+    };
+    if pixels.len() > capacity {
+        return 0;
+    }
+    // SAFETY: the caller provides capacity writable bytes and the result fits.
+    unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), output, pixels.len()) };
+    pixels.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
