@@ -257,6 +257,18 @@ func exerciseResultIcons() throws {
         $0 != gifArt && $0 != placeholderArt && !redFrame($0)
     }
     try require(decodeCount.withLock { $0 } == 2, "An offloaded GIF must not decode")
+    let offloadedDuringRead = movies.appendingPathComponent("offloaded-during-read.gif")
+    try manager.copyItem(at: gif, to: offloadedDuringRead)
+    let offloaded = OSAllocatedUnfairLock(initialState: false)
+    let stale = rowWindow(offloadedDuringRead.path, inspect: { path in
+        offloaded.withLock { $0 } ? iCloud : inspectFileIconAvailability(path)
+    }, decodeGIF: { _ in
+        offloaded.withLock { $0 = true }
+        return nil
+    })
+    try wait(stale, "A failed decode must recheck residency before falling back") {
+        $0 != gifArt && $0 != placeholderArt && !redFrame($0)
+    }
     let pdf = movies.appendingPathComponent("offline.pdf")
     let pdfArt = try nativeReference(NSWorkspace.shared.icon(for: .pdf))
     try wait(rowWindow(pdf.path, inspect: { _ in offline }), "A dataless PDF should also show a badge") {

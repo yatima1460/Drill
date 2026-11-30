@@ -91,14 +91,16 @@ private final class IconRead: Operation, @unchecked Sendable {
                 if let animation = Self.gifFrames.animation(for: key) {
                     return IconArtwork(image: nil, availability: availability, animation: animation)
                 }
-                if let animation = decodeGIF(request.path) {
-                    let current = inspect(request.path)
-                    if case let .localFile(after) = current, after == version {
-                        Self.gifFrames.insert(animation, for: key)
-                        return IconArtwork(image: nil, availability: current, animation: animation)
-                    }
+                let decoded = decodeGIF(request.path)
+                let current = inspect(request.path)
+                guard case let .localFile(after) = current, after == version else {
                     return IconArtwork(image: typeIcon(), availability: current)
                 }
+                if let animation = decoded {
+                    Self.gifFrames.insert(animation, for: key)
+                    return IconArtwork(image: nil, availability: current, animation: animation)
+                }
+                return IconArtwork(image: image(for: current), availability: current)
             }
             return IconArtwork(image: image(for: availability), availability: availability)
         }
