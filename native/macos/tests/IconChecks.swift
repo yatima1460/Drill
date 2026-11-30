@@ -127,7 +127,7 @@ func exerciseResultIcons() throws {
 
     // A three-second, 2:1 H.264 fixture with orange and cyan halves.
     let mp4 = URL(fileURLWithPath: "native/macos/tests/fixtures/drill-thumbnail.MP4")
-    try wait(rowWindow(mp4.path), "An MP4 should show its video frame without stretching it") { png in
+    func showsWidescreenColors(_ png: Data) -> Bool {
         guard let bitmap = NSBitmapImageRep(data: png) else { return false }
         let x = bitmap.pixelsWide / 4
         let y = bitmap.pixelsHigh / 2
@@ -139,9 +139,39 @@ func exerciseResultIcons() throws {
             && right.greenComponent - right.redComponent > 0.2
             && top.alphaComponent < 0.1
     }
+    try wait(rowWindow(mp4.path), "An MP4 should show its video frame without stretching it",
+             until: showsWidescreenColors)
     let movies = manager.temporaryDirectory.appendingPathComponent("DrillMovies-\(UUID())", isDirectory: true)
     try manager.createDirectory(at: movies, withIntermediateDirectories: false)
     defer { try? manager.removeItem(at: movies) }
+    guard let colors = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 96, pixelsHigh: 48,
+                                        bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+                                        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else {
+        throw IconFailure(message: "Could not allocate the image thumbnail fixture")
+    }
+    for y in 0..<48 {
+        for x in 0..<96 { colors.setColor(x < 48 ? .red : .cyan, atX: x, y: y) }
+    }
+    for (ext, format) in [("PNG", NSBitmapImageRep.FileType.png), ("jpg", .jpeg)] {
+        guard let data = colors.representation(using: format, properties: [:]) else {
+            throw IconFailure(message: "Could not encode the image thumbnail fixture")
+        }
+        try data.write(to: movies.appendingPathComponent("thumbnail-example.\(ext)"))
+    }
+    let imageModel = SearchModel(root: movies)
+    imageModel.query = "thumbnail-example"
+    let driver = WindowDriver(window: tableWindow)
+    try driver.wait("Did not find the image thumbnail fixtures") { imageModel.phase == .finished }
+    try require(imageModel.rows.count == 2, "The search should find both image thumbnail fixtures")
+    for row in imageModel.rows {
+        try wait(mount(ResultIcon(row: row)), "An image result should show its content without stretching it",
+                 until: showsWidescreenColors)
+    }
+    let invalidPNG = movies.appendingPathComponent("invalid.png")
+    try Data("invalid image".utf8).write(to: invalidPNG)
+    let pngArt = try nativeReference(NSWorkspace.shared.icon(for: .png))
+    try wait(rowWindow(invalidPNG.path), "An invalid PNG should show the PNG file type icon") { $0 == pngArt }
+
     let invalid = movies.appendingPathComponent("invalid.mp4")
     try Data("invalid movie".utf8).write(to: invalid)
     let link = movies.appendingPathComponent("link.mp4")
@@ -163,6 +193,16 @@ func exerciseResultIcons() throws {
     let pdfArt = try nativeReference(NSWorkspace.shared.icon(for: .pdf))
     try wait(rowWindow(pdf.path, inspect: { _ in offline }), "A dataless PDF should also show a badge") {
         $0 != pdfArt && $0 != placeholderArt
+    }
+    let png = movies.appendingPathComponent("thumbnail-example.PNG")
+    try wait(rowWindow(png.path, inspect: { _ in iCloud }), "A dataless PNG should show only its badged type icon") {
+        $0 != pngArt && $0 != placeholderArt && !showsWidescreenColors($0)
+    }
+    let imageFolder = movies.appendingPathComponent("folder.png", isDirectory: true)
+    try manager.createDirectory(at: imageFolder, withIntermediateDirectories: false)
+    let imageFolderArt = try nativeReference(NSWorkspace.shared.icon(forFile: imageFolder.path))
+    try wait(rowWindow(imageFolder.path, directory: true), "Folders named .png should show a folder icon") {
+        $0 == imageFolderArt
     }
     for file in [invalid, link] {
         try wait(rowWindow(file.path), "Unavailable video frames should show the movie icon") { $0 == movieArt }

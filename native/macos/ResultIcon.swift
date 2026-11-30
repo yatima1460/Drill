@@ -4,16 +4,26 @@ import QuickLookThumbnailing
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct VideoIconVersion: Equatable {
+struct ThumbnailVersion: Equatable {
+    let type: UTType
     let size: UInt64?
     let modifiedSeconds: Int64?
     let modifiedNanos: UInt32
 }
 
 extension SearchRow {
-    var videoIconVersion: VideoIconVersion? {
-        guard !isDirectory, name.lowercased().hasSuffix(".mp4") else { return nil }
-        return VideoIconVersion(size: size, modifiedSeconds: modifiedSeconds, modifiedNanos: modifiedNanos)
+    var thumbnailVersion: ThumbnailVersion? {
+        guard !isDirectory else { return nil }
+        let pathExtension = (name as NSString).pathExtension.lowercased()
+        let type: UTType
+        if name.lowercased().hasSuffix(".mp4") {
+            type = .mpeg4Movie
+        } else {
+            guard !pathExtension.isEmpty, let imageType = UTType(filenameExtension: pathExtension),
+                  imageType.conforms(to: .image) else { return nil }
+            type = imageType
+        }
+        return ThumbnailVersion(type: type, size: size, modifiedSeconds: modifiedSeconds, modifiedNanos: modifiedNanos)
     }
 }
 
@@ -46,7 +56,7 @@ private struct IconRequest: Equatable {
     let isDirectory: Bool
     let embeddedExtension: String?
     let enabled: Bool
-    var videoVersion: VideoIconVersion?
+    var thumbnailVersion: ThumbnailVersion?
 }
 
 private final class IconRead: Operation, @unchecked Sendable {
@@ -82,9 +92,9 @@ private final class IconRead: Operation, @unchecked Sendable {
     private func image(for availability: FileIconAvailability) -> CGImage? {
         guard !isCancelled else { return nil }
         if case .dataless = availability { return typeIcon() }
-        if request.videoVersion != nil {
+        if let preview = request.thumbnailVersion {
             if case .localFile = availability, let path = String(data: request.path, encoding: .utf8),
-               let thumbnail = videoThumbnail(at: path) { return thumbnail }
+               let thumbnail = thumbnail(at: path, type: preview.type) { return thumbnail }
             return typeIcon()
         }
         if request.embeddedExtension != nil {
@@ -104,8 +114,8 @@ private final class IconRead: Operation, @unchecked Sendable {
         let type: UTType
         if request.isDirectory {
             type = .folder
-        } else if request.videoVersion != nil {
-            type = .mpeg4Movie
+        } else if let preview = request.thumbnailVersion {
+            type = preview.type
         } else {
             type = UTType(filenameExtension: request.fileExtension) ?? (request.embeddedExtension == nil ? .data : .executable)
         }
@@ -128,13 +138,13 @@ private final class IconRead: Operation, @unchecked Sendable {
                        intent: .defaultIntent)
     }
 
-    private func videoThumbnail(at path: String) -> CGImage? {
+    private func thumbnail(at path: String, type: UTType) -> CGImage? {
         // Use the system thumbnail provider instead of parsing video in the icon worker.
         let thumbnail = QLThumbnailGenerator.Request(
             fileAt: URL(fileURLWithPath: path), size: CGSize(width: 32, height: 32),
             scale: 2, representationTypes: .thumbnail
         )
-        thumbnail.contentType = .mpeg4Movie
+        thumbnail.contentType = type
         let generator = QLThumbnailGenerator.shared
         let ready = DispatchSemaphore(value: 0)
         let result = OSAllocatedUnfairLock(initialState: nil as CGImage?)
@@ -194,7 +204,7 @@ struct ResultIcon: View {
     @State private var result: (request: IconRequest, artwork: IconArtwork)?
     @State private var read: Operation?
     private static let queue = makeQueue("Drill result icons")
-    private static let videoQueue = makeQueue("Drill video thumbnails")
+    private static let thumbnailQueue = makeQueue("Drill file thumbnails")
 
     private static func makeQueue(_ name: String) -> OperationQueue {
         let queue = OperationQueue()
@@ -210,7 +220,7 @@ struct ResultIcon: View {
         return IconRequest(path: row.path, fileExtension: embedded ?? (name as NSString).pathExtension,
                            isDirectory: row.isDirectory, embeddedExtension: embedded,
                            enabled: embedded == "exe" ? showExeIcons : embedded == "appimage" && showAppImageIcons,
-                           videoVersion: row.videoIconVersion)
+                           thumbnailVersion: embedded == nil ? row.thumbnailVersion : nil)
     }
 
     var body: some View {
@@ -245,9 +255,9 @@ struct ResultIcon: View {
             read?.cancel()
             result = nil
             // Only visible rows retry. Recycled rows cancel their queued or in-flight request.
-            let isVideo = request.videoVersion != nil
-            let queue = isVideo ? Self.videoQueue : Self.queue
-            let limit = isVideo ? 16 : 64
+            let hasThumbnail = request.thumbnailVersion != nil
+            let queue = hasThumbnail ? Self.thumbnailQueue : Self.queue
+            let limit = hasThumbnail ? 16 : 64
             while !Task.isCancelled && queue.operationCount >= limit {
                 do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
             }
