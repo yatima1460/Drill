@@ -2,7 +2,7 @@ import SwiftUI
 
 // Capture the path under each press. Streaming can move another file under the pointer
 // between clicks, and an open context menu must continue to act on its original file.
-private final class NativeResultsTable: NSTableView, NSGestureRecognizerDelegate {
+final class NativeResultsTable: NSTableView, NSGestureRecognizerDelegate {
     var rowAtIndex: (Int) -> SearchRow? = { _ in nil }
     var menuForRow: ((SearchRow) -> NSMenu)?
     var openRow: ((SearchRow) -> Void)?
@@ -25,15 +25,20 @@ private final class NativeResultsTable: NSTableView, NSGestureRecognizerDelegate
     }
 
     @objc private func showPressMenu(_ gesture: NSPressGestureRecognizer) {
-        guard gesture.state == .began, let result = heldRow else { return }
-        heldRow = nil
         let location = gesture.location(in: self)
+        pressMenu(for: gesture.state, at: location)?.popUp(
+            positioning: nil, at: NSPoint(x: location.x + 8, y: location.y), in: self
+        )
+    }
+
+    func pressMenu(for state: NSGestureRecognizer.State, at location: NSPoint) -> NSMenu? {
+        guard state == .began || state == .ended, let result = heldRow else { return nil }
+        heldRow = nil
         let index = row(at: location)
-        guard rowAtIndex(index)?.path == result.path else { return }
+        guard rowAtIndex(index)?.path == result.path else { return nil }
         firstClickPath = nil
         selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-        menuForRow?(result).popUp(positioning: nil,
-                                  at: NSPoint(x: location.x + 8, y: location.y), in: self)
+        return menuForRow?(result)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
