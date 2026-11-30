@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 
 private final class DrillSearchField: NSSearchField {
@@ -58,6 +59,7 @@ private struct SearchField: NSViewRepresentable {
 
 struct SearchView: View {
     @ObservedObject var model: SearchModel
+    @State private var previewURL: URL?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -77,7 +79,7 @@ struct SearchView: View {
             .padding(12)
 
             Divider()
-            ResultsTable(model: model)
+            ResultsTable(model: model) { previewURL = $0 }
 
             Divider()
             HStack {
@@ -96,6 +98,7 @@ struct SearchView: View {
             .padding(.horizontal, 12).padding(.vertical, 8)
         }
         .frame(minWidth: 440, minHeight: 290)
+        .quickLookPreview($previewURL)
     }
 }
 

@@ -2,11 +2,39 @@ import SwiftUI
 
 // Capture the path under each press. Streaming can move another file under the pointer
 // between clicks, and an open context menu must continue to act on its original file.
-private final class NativeResultsTable: NSTableView {
+private final class NativeResultsTable: NSTableView, NSGestureRecognizerDelegate {
     var rowAtIndex: (Int) -> SearchRow? = { _ in nil }
     var menuForRow: ((SearchRow) -> NSMenu)?
     var openRow: ((SearchRow) -> Void)?
     private var firstClickPath: Data?
+    private var heldRow: SearchRow?
+
+    func installPressMenu() {
+        let gesture = NSPressGestureRecognizer(target: self, action: #selector(showPressMenu(_:)))
+        gesture.delaysPrimaryMouseButtonEvents = false
+        gesture.minimumPressDuration = 0.5
+        gesture.delegate = self
+        addGestureRecognizer(gesture)
+    }
+
+    func gestureRecognizer(_ gesture: NSGestureRecognizer, shouldAttemptToRecognizeWith event: NSEvent) -> Bool {
+        guard event.type == .leftMouseDown, event.clickCount == 1,
+              event.modifierFlags.intersection([.control, .shift, .option, .command]).isEmpty else { return false }
+        heldRow = rowAtIndex(row(at: convert(event.locationInWindow, from: nil)))
+        return heldRow != nil
+    }
+
+    @objc private func showPressMenu(_ gesture: NSPressGestureRecognizer) {
+        guard gesture.state == .began, let result = heldRow else { return }
+        heldRow = nil
+        let location = gesture.location(in: self)
+        let index = row(at: location)
+        guard rowAtIndex(index)?.path == result.path else { return }
+        firstClickPath = nil
+        selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+        menuForRow?(result).popUp(positioning: nil,
+                                  at: NSPoint(x: location.x + 8, y: location.y), in: self)
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let index = row(at: convert(event.locationInWindow, from: nil))
@@ -98,6 +126,7 @@ private final class ResultCell: NSTableCellView {
 
 struct ResultsTable: NSViewRepresentable {
     @ObservedObject var model: SearchModel
+    let preview: (URL) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(model) }
 
@@ -132,7 +161,8 @@ struct ResultsTable: NSViewRepresentable {
         table.dataSource = coordinator
         table.delegate = coordinator
         table.rowAtIndex = { [weak coordinator] in coordinator?.row(at: $0) }
-        table.menuForRow = { ResultActions.menu(for: $0, model: model) }
+        table.menuForRow = { ResultActions().makeMenu(for: $0, model: model, preview: preview) }
+        table.installPressMenu()
         table.openRow = { model.open(row: $0) }
 
         let scroll = NSScrollView()

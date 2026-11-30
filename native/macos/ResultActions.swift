@@ -62,15 +62,12 @@ struct ResultActions {
     var pasteboard: NSPasteboard = .general
     var presentError: (Error) -> Void = { NSApp.presentError($0) }
 
-    static func menu(for row: SearchRow, model: SearchModel) -> NSMenu {
-        ResultActions().makeMenu(for: row, model: model)
-    }
-
-    func makeMenu(for row: SearchRow, model: SearchModel) -> NSMenu {
+    func makeMenu(for row: SearchRow, model: SearchModel, preview: @escaping (URL) -> Void) -> NSMenu {
         let menu = NSMenu()
         menu.addItem(ResultMenuItem(model.mode == .apps ? "Launch" : "Open") {
             model.open(row: row)
         })
+        menu.addItem(ResultMenuItem("Preview") { preview(row.url) })
         menu.addItem(ResultMenuItem("Open With…") {
             if let application = chooseApplication() { openWith(row.url, application) }
         })

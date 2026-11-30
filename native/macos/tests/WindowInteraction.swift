@@ -220,6 +220,7 @@ private struct WindowInteractionTest {
         try driver.wait("Return did not open the second rendered result exactly once") {
             opened.map { $0.resolvingSymlinksInPath().path } == [secondPath]
         }
+        try checkNativeQuickLook(window: window, expected: model.rows[0].url)
         try checkResultsTable(window: window, model: model, opened: { opened })
 
         try driver.replaceQuery(with: oldKeys)
