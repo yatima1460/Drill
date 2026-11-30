@@ -28,7 +28,7 @@ extension SearchRow {
 }
 
 enum FileIconAvailability: Sendable {
-    case localFile
+    case localFile(ResidentFileVersion)
     case localDirectory
     case dataless(inICloud: Bool)
     case unavailable
@@ -61,14 +61,18 @@ private struct IconRequest: Equatable {
 }
 
 private final class IconRead: Operation, @unchecked Sendable {
+    private static let gifFrames = GIFFrameCache()
     private let request: IconRequest
     private let inspect: @Sendable (Data) -> FileIconAvailability
+    private let decodeGIF: @Sendable (Data) -> AnimatedIcon?
     private let deliver: @MainActor (IconArtwork) -> Void
 
     init(request: IconRequest, inspect: @escaping @Sendable (Data) -> FileIconAvailability,
+         decodeGIF: @escaping @Sendable (Data) -> AnimatedIcon?,
          deliver: @escaping @MainActor (IconArtwork) -> Void) {
         self.request = request
         self.inspect = inspect
+        self.decodeGIF = decodeGIF
         self.deliver = deliver
     }
 
@@ -82,9 +86,19 @@ private final class IconRead: Operation, @unchecked Sendable {
 
         let artwork = autoreleasepool {
             let availability = canInspect ? inspect(request.path) : .unavailable
-            if !isCancelled, request.thumbnailVersion?.type == .gif, case .localFile = availability,
-               let animation = AnimatedIcon.decodeGIF(request.path) {
-                return IconArtwork(image: nil, availability: availability, animation: animation)
+            if !isCancelled, request.thumbnailVersion?.type == .gif, case let .localFile(version) = availability {
+                let key = GIFFrameCache.Key(path: request.path, version: version)
+                if let animation = Self.gifFrames.animation(for: key) {
+                    return IconArtwork(image: nil, availability: availability, animation: animation)
+                }
+                if let animation = decodeGIF(request.path) {
+                    let current = inspect(request.path)
+                    if case let .localFile(after) = current, after == version {
+                        Self.gifFrames.insert(animation, for: key)
+                        return IconArtwork(image: nil, availability: current, animation: animation)
+                    }
+                    return IconArtwork(image: typeIcon(), availability: current)
+                }
             }
             return IconArtwork(image: image(for: availability), availability: availability)
         }
@@ -179,7 +193,7 @@ let inspectFileIconAvailability: @Sendable (Data) -> FileIconAvailability = { pa
     }
     let kind = info.st_mode & S_IFMT
     guard status == 0, kind == S_IFREG || kind == S_IFDIR else { return .unavailable }
-    guard info.st_flags & UInt32(SF_DATALESS) != 0 else { return kind == S_IFDIR ? .localDirectory : .localFile }
+    guard info.st_flags & UInt32(SF_DATALESS) != 0 else { return kind == S_IFDIR ? .localDirectory : .localFile(ResidentFileVersion(info)) }
     guard kind == S_IFREG else { return .unavailable }
     guard let path = String(data: path, encoding: .utf8) else { return .dataless(inICloud: false) }
     let url = URL(fileURLWithPath: path)
@@ -205,6 +219,7 @@ struct ResultIcon: View {
     let row: SearchRow
     var inspect: @Sendable (Data) -> FileIconAvailability = inspectFileIconAvailability
     var reduceMotionOverride: Bool?
+    var decodeGIF: @Sendable (Data) -> AnimatedIcon? = { AnimatedIcon.decodeGIF($0) }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("showExeIcons") private var showExeIcons = true
     @AppStorage("showAppImageIcons") private var showAppImageIcons = true
@@ -273,7 +288,7 @@ struct ResultIcon: View {
                 do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
             }
             guard !Task.isCancelled else { return }
-            let operation = IconRead(request: request, inspect: inspect) { result = (request, $0) }
+            let operation = IconRead(request: request, inspect: inspect, decodeGIF: decodeGIF) { result = (request, $0) }
             read = operation
             queue.addOperation(operation)
         }
