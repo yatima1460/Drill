@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 use wasmi::{Config, Engine, Module, StoreLimits, StoreLimitsBuilder};
 
 pub const RGBA_BYTES: usize = 32 * 32 * 4;
-const GIF_MAX_FRAMES: usize = 32;
+const GIF_MAX_FRAMES: usize = 96;
 #[cfg(target_os = "macos")]
 pub const GIF_OUTPUT_BYTES: usize = 8 + GIF_MAX_FRAMES * (4 + RGBA_BYTES);
 static RESOURCE: OnceLock<Option<exe::Decoder>> = OnceLock::new();
@@ -31,9 +31,9 @@ fn compile_guest(bytes: &[u8]) -> Option<Module> {
     Module::new(&Engine::new(&config), bytes).ok()
 }
 
-fn guest_limits() -> StoreLimits {
+fn guest_limits(memory: usize) -> StoreLimits {
     StoreLimitsBuilder::new()
-        .memory_size(64 << 20)
+        .memory_size(memory)
         .instances(1)
         .memories(1)
         .tables(1)
@@ -159,7 +159,7 @@ fn resident_file(path: &Path) -> Option<(std::fs::File, u64)> {
 #[cfg(target_os = "macos")]
 pub fn decode_gif(path: &Path) -> Option<Vec<u8>> {
     let _policy = macos::MaterializationPolicy::disable()?;
-    let bytes = snapshot(path, 8 << 20)?;
+    let bytes = snapshot(path, 32 << 20)?;
     RESOURCE
         .get_or_init(exe::Decoder::new)
         .as_ref()?

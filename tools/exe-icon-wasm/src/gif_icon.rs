@@ -7,20 +7,21 @@ const SIDE: u32 = 32;
 // Each frame is a millisecond delay followed by 32 × 32 straight-alpha RGBA.
 pub(super) fn extract(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut options = DecodeOptions::new();
-    options.set_color_output(ColorOutput::RGBA);
+    options.set_color_output(ColorOutput::Indexed);
     options.set_memory_limit(MemoryLimit::Bytes(NonZeroU64::new(4 << 20)?));
     options.check_frame_consistency(true);
     let mut decoder = options.read_info(Cursor::new(bytes)).ok()?;
     let width = u32::from(decoder.width());
     let height = u32::from(decoder.height());
-    if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) {
+    if !(1..=2048).contains(&width) || !(1..=2048).contains(&height) {
         return None;
     }
-    let frame_limit = (8_000_000 / (width * height)).min(32);
+    let frame_limit = (80_000_000 / (width * height)).min(96);
     let transparent = [0; 4];
+    let global_palette = decoder.global_palette().unwrap_or_default().to_vec();
     let background = decoder
         .bg_color()
-        .and_then(|index| decoder.global_palette()?.get(index * 3..index * 3 + 3))
+        .and_then(|index| global_palette.get(index * 3..index * 3 + 3))
         .map_or(transparent, |rgb| [rgb[0], rgb[1], rgb[2], 255]);
     // GIF compositing and disposal are per-pixel. Track only the source pixels
     // sampled by the fitted icon, instead of copying and resizing the whole canvas.
@@ -66,11 +67,14 @@ pub(super) fn extract(bytes: &[u8]) -> Option<Vec<u8>> {
                 .iter()
                 .filter(|&&(_, sx, sy)| (x..x + w).contains(&sx) && (y..y + h).contains(&sy))
         };
+        let palette = frame.palette.as_deref().unwrap_or(&global_palette);
         for &(offset, sx, sy) in affected() {
-            let source = (((sy - y) * w + sx - x) * 4) as usize;
-            let pixel = frame.buffer.get(source..source + 4)?;
-            if pixel[3] != 0 {
-                icon[offset..offset + 4].copy_from_slice(pixel);
+            let source = ((sy - y) * w + sx - x) as usize;
+            let index = *frame.buffer.get(source)?;
+            if frame.transparent != Some(index) {
+                let start = usize::from(index) * 3;
+                let rgb = palette.get(start..start + 3)?;
+                icon[offset..offset + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
             }
         }
         let delay = (u32::from(frame.delay) * 10).clamp(100, 10_000);
@@ -140,6 +144,7 @@ mod tests {
                         width: 8,
                         height: 16,
                         dispose,
+                        palette: (left == 8).then(|| vec![0, 0, 0, 0, 0, 0, 0, 255, 255]),
                         buffer: Cow::Owned(vec![color; 8 * 16]),
                         ..Frame::default()
                     })
@@ -155,7 +160,7 @@ mod tests {
         assert_eq!(pixel(0, 3), &[255, 0, 0, 255]);
         assert_eq!(pixel(0, 11), green);
         assert_eq!(pixel(1, 3), green);
-        assert_eq!(pixel(1, 11), &[0, 0, 255, 255]);
+        assert_eq!(pixel(1, 11), &[0, 255, 255, 255]);
         assert_eq!(pixel(2, 11), green);
         assert_eq!(pixel(2, 19), &[255, 0, 0, 255]);
     }
@@ -164,13 +169,13 @@ mod tests {
     fn long_gifs_keep_a_bounded_animation_excerpt() {
         use gif::{Encoder, Frame, Repeat};
 
-        for (side, expected) in [(16_u16, 32_usize), (1024, 7)] {
+        for (side, expected) in [(16_u16, 96_usize), (2048, 19)] {
             let mut bytes = Vec::new();
             {
                 let mut encoder =
                     Encoder::new(&mut bytes, side, side, &[255, 0, 0, 0, 0, 255]).unwrap();
                 encoder.set_repeat(Repeat::Infinite).unwrap();
-                for index in 0..35 {
+                for index in 0..100 {
                     let frame = Frame::from_indexed_pixels(1, 1, [index % 2], None);
                     encoder.write_frame(&frame).unwrap();
                 }
@@ -184,7 +189,7 @@ mod tests {
     #[test]
     fn rejects_oversized_and_truncated_inputs() {
         let mut oversized = GIF.to_vec();
-        oversized[6..8].copy_from_slice(&1025_u16.to_le_bytes());
+        oversized[6..8].copy_from_slice(&2049_u16.to_le_bytes());
         assert!(extract(&oversized).is_none());
         assert!(extract(&GIF[..15]).is_none());
     }

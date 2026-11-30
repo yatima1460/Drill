@@ -212,6 +212,7 @@ struct ResultIcon: View {
     @State private var read: Operation?
     private static let queue = makeQueue("Drill result icons")
     private static let thumbnailQueue = makeQueue("Drill file thumbnails")
+    private static let gifQueue = makeQueue("Drill GIF previews")
 
     private static func makeQueue(_ name: String) -> OperationQueue {
         let queue = OperationQueue()
@@ -265,7 +266,8 @@ struct ResultIcon: View {
             result = nil
             // Only visible rows retry. Recycled rows cancel their queued or in-flight request.
             let hasThumbnail = request.thumbnailVersion != nil
-            let queue = hasThumbnail ? Self.thumbnailQueue : Self.queue
+            let queue = request.thumbnailVersion?.type == .gif ? Self.gifQueue
+                : hasThumbnail ? Self.thumbnailQueue : Self.queue
             let limit = hasThumbnail ? 16 : 64
             while !Task.isCancelled && queue.operationCount >= limit {
                 do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
