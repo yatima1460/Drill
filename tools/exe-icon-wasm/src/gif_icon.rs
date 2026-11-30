@@ -1,5 +1,4 @@
 use gif::{ColorOutput, DecodeOptions, DisposalMethod, MemoryLimit, Repeat};
-use image::{DynamicImage, Rgba, RgbaImage};
 use std::{io::Cursor, num::NonZeroU64};
 
 const SIDE: u32 = 32;
@@ -18,18 +17,34 @@ pub(super) fn extract(bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let frame_limit = (8_000_000 / (width * height)).min(32);
-    let transparent = Rgba([0; 4]);
+    let transparent = [0; 4];
     let background = decoder
         .bg_color()
         .and_then(|index| decoder.global_palette()?.get(index * 3..index * 3 + 3))
-        .map_or(transparent, |rgb| Rgba([rgb[0], rgb[1], rgb[2], 255]));
-    let mut canvas = RgbaImage::new(width, height);
+        .map_or(transparent, |rgb| [rgb[0], rgb[1], rgb[2], 255]);
+    // GIF compositing and disposal are per-pixel. Track only the source pixels
+    // sampled by the fitted icon, instead of copying and resizing the whole canvas.
+    let longest = width.max(height);
+    let fitted_width = (SIDE * width / longest).max(1);
+    let fitted_height = (SIDE * height / longest).max(1);
+    let inset_x = (SIDE - fitted_width) / 2;
+    let inset_y = (SIDE - fitted_height) / 2;
+    let mut samples = Vec::new();
+    for y in 0..fitted_height {
+        for x in 0..fitted_width {
+            let offset = (((inset_y + y) * SIDE + inset_x + x) * 4) as usize;
+            let source_x = (2 * x + 1) * width / (2 * fitted_width);
+            let source_y = (2 * y + 1) * height / (2 * fitted_height);
+            samples.push((offset, source_x, source_y));
+        }
+    }
+    let mut icon = [0_u8; (SIDE * SIDE * 4) as usize];
     let mut output = vec![0; 8];
     let mut count = 0_u32;
-    while let Some(frame) = decoder.read_next_frame().ok()? {
-        if count == frame_limit {
-            return None;
-        }
+    while count < frame_limit {
+        let Some(frame) = decoder.read_next_frame().ok()? else {
+            break;
+        };
         let (x, y) = (u32::from(frame.left), u32::from(frame.top));
         let (w, h) = (u32::from(frame.width), u32::from(frame.height));
         if w == 0 || h == 0 || x + w > width || y + h > height {
@@ -41,37 +56,31 @@ pub(super) fn extract(bytes: &[u8]) -> Option<Vec<u8>> {
             background
         };
         if count == 0 && frame_background != transparent {
-            canvas
-                .pixels_mut()
-                .for_each(|pixel| *pixel = frame_background);
-        }
-        let previous = (frame.dispose == DisposalMethod::Previous).then(|| canvas.clone());
-        for (index, pixel) in frame.buffer.chunks_exact(4).enumerate() {
-            if pixel[3] != 0 {
-                let index = index as u32;
-                canvas.put_pixel(x + index % w, y + index / w, Rgba(pixel.try_into().ok()?));
+            for &(offset, _, _) in &samples {
+                icon[offset..offset + 4].copy_from_slice(&frame_background);
             }
         }
-        let fitted = DynamicImage::ImageRgba8(canvas.clone())
-            .thumbnail(SIDE, SIDE)
-            .into_rgba8();
-        let mut icon = RgbaImage::new(SIDE, SIDE);
-        image::imageops::replace(
-            &mut icon,
-            &fitted,
-            i64::from((SIDE - fitted.width()) / 2),
-            i64::from((SIDE - fitted.height()) / 2),
-        );
+        let previous = (frame.dispose == DisposalMethod::Previous).then_some(icon);
+        let affected = || {
+            samples
+                .iter()
+                .filter(|&&(_, sx, sy)| (x..x + w).contains(&sx) && (y..y + h).contains(&sy))
+        };
+        for &(offset, sx, sy) in affected() {
+            let source = (((sy - y) * w + sx - x) * 4) as usize;
+            let pixel = frame.buffer.get(source..source + 4)?;
+            if pixel[3] != 0 {
+                icon[offset..offset + 4].copy_from_slice(pixel);
+            }
+        }
         let delay = (u32::from(frame.delay) * 10).clamp(100, 10_000);
         output.extend_from_slice(&delay.to_le_bytes());
-        output.extend_from_slice(icon.as_raw());
+        output.extend_from_slice(&icon);
         match frame.dispose {
-            DisposalMethod::Previous => canvas = previous?,
+            DisposalMethod::Previous => icon = previous?,
             DisposalMethod::Background => {
-                for row in y..y + h {
-                    for col in x..x + w {
-                        canvas.put_pixel(col, row, frame_background);
-                    }
+                for &(offset, _, _) in affected() {
+                    icon[offset..offset + 4].copy_from_slice(&frame_background);
                 }
             }
             _ => {}
@@ -149,6 +158,27 @@ mod tests {
         assert_eq!(pixel(1, 11), &[0, 0, 255, 255]);
         assert_eq!(pixel(2, 11), green);
         assert_eq!(pixel(2, 19), &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn long_gifs_keep_a_bounded_animation_excerpt() {
+        use gif::{Encoder, Frame, Repeat};
+
+        for (side, expected) in [(16_u16, 32_usize), (1024, 7)] {
+            let mut bytes = Vec::new();
+            {
+                let mut encoder =
+                    Encoder::new(&mut bytes, side, side, &[255, 0, 0, 0, 0, 255]).unwrap();
+                encoder.set_repeat(Repeat::Infinite).unwrap();
+                for index in 0..35 {
+                    let frame = Frame::from_indexed_pixels(1, 1, [index % 2], None);
+                    encoder.write_frame(&frame).unwrap();
+                }
+            }
+            let result = extract(&bytes).unwrap();
+            assert_eq!(result.len(), 8 + expected * (4 + 4096));
+            assert_eq!(result[..4], (expected as u32).to_le_bytes());
+        }
     }
 
     #[test]
