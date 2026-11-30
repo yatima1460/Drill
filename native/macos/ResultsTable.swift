@@ -2,43 +2,36 @@ import SwiftUI
 
 // Capture the path under each press. Streaming can move another file under the pointer
 // between clicks, and an open context menu must continue to act on its original file.
-final class NativeResultsTable: NSTableView, NSGestureRecognizerDelegate {
+final class NativeResultsTable: NSTableView {
     var rowAtIndex: (Int) -> SearchRow? = { _ in nil }
     var menuForRow: ((SearchRow) -> NSMenu)?
     var openRow: ((SearchRow) -> Void)?
+    var previewRow: ((URL) -> Void)?
     private var firstClickPath: Data?
-    private var heldRow: SearchRow?
 
-    func installPressMenu() {
-        let gesture = NSPressGestureRecognizer(target: self, action: #selector(showPressMenu(_:)))
-        gesture.delaysPrimaryMouseButtonEvents = false
-        gesture.minimumPressDuration = 0.5
-        gesture.delegate = self
-        addGestureRecognizer(gesture)
-    }
-
-    func gestureRecognizer(_ gesture: NSGestureRecognizer, shouldAttemptToRecognizeWith event: NSEvent) -> Bool {
-        guard event.type == .leftMouseDown, event.clickCount == 1,
+    private func previewHeldRow(_ result: SearchRow, at event: NSEvent) -> Bool {
+        guard let window, let previewRow, event.clickCount == 1,
               event.modifierFlags.intersection([.control, .shift, .option, .command]).isEmpty else { return false }
-        heldRow = rowAtIndex(row(at: convert(event.locationInWindow, from: nil)))
-        return heldRow != nil
-    }
-
-    @objc private func showPressMenu(_ gesture: NSPressGestureRecognizer) {
-        let location = gesture.location(in: self)
-        pressMenu(for: gesture.state, at: location)?.popUp(
-            positioning: nil, at: NSPoint(x: location.x + 8, y: location.y), in: self
-        )
-    }
-
-    func pressMenu(for state: NSGestureRecognizer.State, at location: NSPoint) -> NSMenu? {
-        guard state == .began || state == .ended, let result = heldRow else { return nil }
-        heldRow = nil
-        let index = row(at: location)
-        guard rowAtIndex(index)?.path == result.path else { return nil }
+        // NSTableView tracks the primary button inside mouseDown. Check for a hold
+        // first and leave ordinary releases and drags queued for AppKit to handle.
+        let deadline = Date(timeIntervalSinceNow: 0.5)
+        let trackingEvents: NSEvent.EventTypeMask = [.leftMouseUp, .leftMouseDragged]
+        let start = event.locationInWindow
+        var location = start
+        while let next = window.nextEvent(matching: trackingEvents, until: deadline,
+                                          inMode: .eventTracking, dequeue: false) {
+            guard next.type == .leftMouseDragged else { return false }
+            location = next.locationInWindow
+            // Allow small trackpad movements while the button is held.
+            guard hypot(location.x - start.x, location.y - start.y) <= 4 else { return false }
+            _ = window.nextEvent(matching: trackingEvents, until: deadline, inMode: .eventTracking, dequeue: true)
+        }
+        let index = row(at: convert(location, from: nil))
+        guard rowAtIndex(index)?.path == result.path else { return false }
         firstClickPath = nil
         selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-        return menuForRow?(result)
+        previewRow(result.url)
+        return true
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -51,6 +44,7 @@ final class NativeResultsTable: NSTableView, NSGestureRecognizerDelegate {
     override func mouseDown(with event: NSEvent) {
         let index = row(at: convert(event.locationInWindow, from: nil))
         let result = rowAtIndex(index)
+        if let result, previewHeldRow(result, at: event) { return }
         if event.clickCount == 1 { firstClickPath = result?.path }
         super.mouseDown(with: event)
         if event.clickCount == 2, let result, firstClickPath == result.path { openRow?(result) }
@@ -167,7 +161,7 @@ struct ResultsTable: NSViewRepresentable {
         table.delegate = coordinator
         table.rowAtIndex = { [weak coordinator] in coordinator?.row(at: $0) }
         table.menuForRow = { ResultActions().makeMenu(for: $0, model: model, preview: preview) }
-        table.installPressMenu()
+        table.previewRow = preview
         table.openRow = { model.open(row: $0) }
 
         let scroll = NSScrollView()
