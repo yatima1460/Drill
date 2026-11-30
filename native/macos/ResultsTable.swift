@@ -37,7 +37,7 @@ private final class NativeResultsTable: NSTableView {
 
 private extension SearchRow {
     func hasSameIcon(as other: Self) -> Bool {
-        path == other.path && isDirectory == other.isDirectory
+        path == other.path && isDirectory == other.isDirectory && videoIconVersion == other.videoIconVersion
     }
 
     func displaysSameValues(as other: Self) -> Bool {

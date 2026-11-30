@@ -123,6 +123,38 @@ func exerciseResultIcons() throws {
         try wait(rowWindow(path, directory: directory), "Missing native artwork for \(path)") { $0 == expected }
     }
 
+    // A three-second, 2:1 H.264 fixture with orange and cyan halves.
+    let mp4 = URL(fileURLWithPath: "native/macos/tests/fixtures/drill-thumbnail.MP4")
+    try wait(rowWindow(mp4.path), "An MP4 should show its video frame without stretching it") { png in
+        guard let bitmap = NSBitmapImageRep(data: png) else { return false }
+        let x = bitmap.pixelsWide / 4
+        let y = bitmap.pixelsHigh / 2
+        guard let left = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+              let right = bitmap.colorAt(x: 3 * x, y: y)?.usingColorSpace(.deviceRGB),
+              let top = bitmap.colorAt(x: x, y: 1)?.usingColorSpace(.deviceRGB) else { return false }
+        return left.redComponent - left.blueComponent > 0.35
+            && right.blueComponent - right.redComponent > 0.2
+            && right.greenComponent - right.redComponent > 0.2
+            && top.alphaComponent < 0.1
+    }
+    let movies = manager.temporaryDirectory.appendingPathComponent("DrillMovies-\(UUID())", isDirectory: true)
+    try manager.createDirectory(at: movies, withIntermediateDirectories: false)
+    defer { try? manager.removeItem(at: movies) }
+    let invalid = movies.appendingPathComponent("invalid.mp4")
+    try Data("invalid movie".utf8).write(to: invalid)
+    let link = movies.appendingPathComponent("link.mp4")
+    try manager.createSymbolicLink(at: link, withDestinationURL: mp4)
+    let movieArt = try nativeReference(NSWorkspace.shared.icon(for: .mpeg4Movie))
+    for file in [invalid, link] {
+        try wait(rowWindow(file.path), "Unavailable video frames should show the movie icon") { $0 == movieArt }
+    }
+    let folder = movies.appendingPathComponent("folder.mp4", isDirectory: true)
+    try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+    let folderIcon = try nativeReference(NSWorkspace.shared.icon(forFile: folder.path))
+    try wait(rowWindow(folder.path, directory: true), "Folders named .mp4 should show the folder icon") {
+        $0 == folderIcon
+    }
+
     let placeholder = try snapshot(mount(Image(systemName: "doc").foregroundStyle(.secondary)
         .frame(width: 32, height: 32)))
     let fixtures = [("tools/exe-icon-wasm/tests/fixtures/icon-pe32.exe", "exe", "showExeIcons"),
