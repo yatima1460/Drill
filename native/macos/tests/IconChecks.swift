@@ -16,6 +16,7 @@ private final class ReusingIconTable: NSTableView {
 
 @MainActor
 func exerciseResultIcons() throws {
+    try exerciseIconHoverTip()
     let domain = "DrillIconTest-\(UUID())"
     let preferences = UserDefaults(suiteName: domain)!
     defer { preferences.removePersistentDomain(forName: domain) }
@@ -52,11 +53,12 @@ func exerciseResultIcons() throws {
         return try snapshot(reference)
     }
 
-    func rowWindow(_ path: String, directory: Bool = false) -> NSWindow {
+    func rowWindow(_ path: String, directory: Bool = false,
+                   inspect: @escaping @Sendable (Data) -> FileIconAvailability = inspectFileIconAvailability) -> NSWindow {
         let url = URL(fileURLWithPath: path, isDirectory: directory)
         let row = SearchRow(url: url, path: Data(url.path.utf8), name: url.lastPathComponent, rank: 0,
                             isDirectory: directory, size: nil, modifiedSeconds: nil, modifiedNanos: 0)
-        return mount(ResultIcon(row: row))
+        return mount(ResultIcon(row: row, inspect: inspect))
     }
 
     @discardableResult
@@ -123,8 +125,55 @@ func exerciseResultIcons() throws {
         try wait(rowWindow(path, directory: directory), "Missing native artwork for \(path)") { $0 == expected }
     }
 
-    let placeholder = try snapshot(mount(Image(systemName: "doc").foregroundStyle(.secondary)
+    // A three-second, 2:1 H.264 fixture with orange and cyan halves.
+    let mp4 = URL(fileURLWithPath: "native/macos/tests/fixtures/drill-thumbnail.MP4")
+    try wait(rowWindow(mp4.path), "An MP4 should show its video frame without stretching it") { png in
+        guard let bitmap = NSBitmapImageRep(data: png) else { return false }
+        let x = bitmap.pixelsWide / 4
+        let y = bitmap.pixelsHigh / 2
+        guard let left = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+              let right = bitmap.colorAt(x: 3 * x, y: y)?.usingColorSpace(.deviceRGB),
+              let top = bitmap.colorAt(x: x, y: 1)?.usingColorSpace(.deviceRGB) else { return false }
+        return left.redComponent - left.blueComponent > 0.35
+            && right.blueComponent - right.redComponent > 0.2
+            && right.greenComponent - right.redComponent > 0.2
+            && top.alphaComponent < 0.1
+    }
+    let movies = manager.temporaryDirectory.appendingPathComponent("DrillMovies-\(UUID())", isDirectory: true)
+    try manager.createDirectory(at: movies, withIntermediateDirectories: false)
+    defer { try? manager.removeItem(at: movies) }
+    let invalid = movies.appendingPathComponent("invalid.mp4")
+    try Data("invalid movie".utf8).write(to: invalid)
+    let link = movies.appendingPathComponent("link.mp4")
+    try manager.createSymbolicLink(at: link, withDestinationURL: mp4)
+    let movieArt = try nativeReference(NSWorkspace.shared.icon(for: .mpeg4Movie))
+    let iCloud = FileIconAvailability.dataless(inICloud: true)
+    try require(iCloud.downloadHelp == "This file is stored in iCloud and hasn’t been downloaded.",
+                "An iCloud placeholder should explain the cloud badge")
+    let offline = FileIconAvailability.dataless(inICloud: false)
+    try require(FileIconAvailability.localFile.downloadHelp == nil
+                && offline.downloadHelp == "This file hasn’t been downloaded to this Mac.",
+                "Offline tooltips should name iCloud only when macOS identifies the provider")
+    let placeholderArt = try snapshot(mount(Image(systemName: "doc").foregroundStyle(.secondary)
         .frame(width: 32, height: 32)))
+    try wait(rowWindow(mp4.path, inspect: { _ in iCloud }), "iCloud files should show a badge over their file icon") {
+        $0 != movieArt && $0 != placeholderArt
+    }
+    let pdf = movies.appendingPathComponent("offline.pdf")
+    let pdfArt = try nativeReference(NSWorkspace.shared.icon(for: .pdf))
+    try wait(rowWindow(pdf.path, inspect: { _ in offline }), "A dataless PDF should also show a badge") {
+        $0 != pdfArt && $0 != placeholderArt
+    }
+    for file in [invalid, link] {
+        try wait(rowWindow(file.path), "Unavailable video frames should show the movie icon") { $0 == movieArt }
+    }
+    let folder = movies.appendingPathComponent("folder.mp4", isDirectory: true)
+    try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+    let folderIcon = try nativeReference(NSWorkspace.shared.icon(forFile: folder.path))
+    try wait(rowWindow(folder.path, directory: true), "Folders named .mp4 should show the folder icon") {
+        $0 == folderIcon
+    }
+
     let fixtures = [("tools/exe-icon-wasm/tests/fixtures/icon-pe32.exe", "exe", "showExeIcons"),
                     ("tools/appimage-icon-wasm/tests/fixtures/linked-png.AppImage", "appimage", "showAppImageIcons")]
     for (path, ext, key) in fixtures {
@@ -136,7 +185,7 @@ func exerciseResultIcons() throws {
         try wait(window, "Disabled \(ext) preview did not show the generic type icon") { $0 == generic }
         preferences.set(true, forKey: key)
         let embedded = try wait(window, "Enabling \(ext) previews did not update the visible row") {
-            $0 != generic && $0 != placeholder
+            $0 != generic && $0 != placeholderArt
         }
         preferences.set(false, forKey: key)
         try wait(window, "Disabling \(ext) previews did not clear the embedded artwork") { $0 == generic }

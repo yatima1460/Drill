@@ -37,7 +37,7 @@ private final class NativeResultsTable: NSTableView {
 
 private extension SearchRow {
     func hasSameIcon(as other: Self) -> Bool {
-        path == other.path && isDirectory == other.isDirectory
+        path == other.path && isDirectory == other.isDirectory && videoIconVersion == other.videoIconVersion
     }
 
     func displaysSameValues(as other: Self) -> Bool {
@@ -86,7 +86,8 @@ private final class ResultCell: NSTableCellView {
 
     func display(_ row: SearchRow, column: ResultColumn) {
         textField?.stringValue = column.text(for: row)
-        toolTip = column == .name || column == .path ? row.displayPath : textField?.stringValue
+        textField?.toolTip = column == .name ? row.displayPath : nil
+        toolTip = column == .name ? nil : column == .path ? row.displayPath : textField?.stringValue
         if let icon, !icon.rootView.row.hasSameIcon(as: row) { icon.rootView = TableIcon(row: row) }
     }
 }

@@ -17,7 +17,7 @@ SwiftUI owns the search field, selection and visible rows. The Rust adapter owns
 ## Trying the interface
 
 - Search Files or Apps, or leave Apps empty to list application bundles. Arrow keys select results and Return opens the selection. Stop keeps delivered rows. Continue retrieves the next page of 10,000 results. Escape from the main search window closes Drill.
-- The AppKit table displays Name, Path, Size and Date with alternating row colors. Click a header to sort streaming results and drag a divider to resize a column. File icons come from macOS. For EXE and AppImage results, Drill reads embedded icons with the same two sandboxed Wasm decoders used on Windows and Linux.
+- The AppKit table displays Name, Path, Size and Date with alternating row colors. Click a header to sort streaming results and drag a divider to resize a column. File icons come from macOS. Visible MP4 results can show a frame from Quick Look. Drill uses the standard movie icon if the thumbnail is unavailable. For EXE and AppImage results, Drill reads embedded icons with the same two sandboxed Wasm decoders used on Windows and Linux.
 - A row’s context menu can open it, choose another application, reveal it in Finder, open Terminal in its directory, or copy its full path, date or size. The menu retains the clicked file if another result moves into its row.
 - **Settings → Interface** controls appearance and the two embedded-icon preferences. **Settings → Permissions** adds selected folders for the session and opens the macOS privacy settings. **Help → Syntax** explains token, fuzzy, glob and regex searches.
 
