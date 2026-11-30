@@ -106,7 +106,7 @@ pub(super) fn extract(bytes: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::extract;
-    const GIF: &[u8] = include_bytes!("../../../native/macos/tests/fixtures/drill-animated.GIF");
+    const GIF: &[u8] = include_bytes!("../tests/fixtures/drill-animated.GIF");
 
     #[test]
     fn animates_two_frames_with_padding_and_repetitions() {

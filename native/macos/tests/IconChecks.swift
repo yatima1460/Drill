@@ -143,7 +143,7 @@ func exerciseResultIcons() throws {
     }
     try wait(rowWindow(mp4.path), "An MP4 should show its video frame without stretching it",
              until: showsWidescreenColors)
-    let gif = URL(fileURLWithPath: "native/macos/tests/fixtures/drill-animated.GIF")
+    let gif = URL(fileURLWithPath: "tools/exe-icon-wasm/tests/fixtures/drill-animated.GIF")
     let reopenedGIF = manager.temporaryDirectory.appendingPathComponent("drill-gif-cache-\(UUID()).gif")
     try manager.copyItem(at: gif, to: reopenedGIF)
     defer { try? manager.removeItem(at: reopenedGIF) }

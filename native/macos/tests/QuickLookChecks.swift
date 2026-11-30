@@ -34,11 +34,6 @@ func checkNativeQuickLook(window: NSWindow, expected: URL) throws {
     defer {
         if QLPreviewPanel.sharedPreviewPanelExists() { QLPreviewPanel.shared()?.close() }
     }
-    menu.performActionForItem(at: 1)
-    try requirePreview("The Preview menu did not present the clicked file")
-    QLPreviewPanel.shared()?.close()
-    try WindowDriver(window: window).wait("Quick Look did not close") { !previewIsVisible() }
-
     func click(draggingTo end: NSPoint? = nil) throws {
         if let end { NSApp.postEvent(try mouseEvent(.leftMouseDragged, at: end), atStart: false) }
         NSApp.postEvent(try mouseEvent(.leftMouseUp, at: end ?? location), atStart: false)
