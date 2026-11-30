@@ -56,7 +56,7 @@ impl Decoder {
             let mut header = [0; 4];
             memory.read(&store, output as usize, &mut header).ok()?;
             let frames = u32::from_le_bytes(header) as usize;
-            if !(2..=crate::GIF_MAX_FRAMES).contains(&frames) {
+            if !(1..=crate::GIF_MAX_FRAMES).contains(&frames) {
                 return None;
             }
             8 + frames * (4 + RGBA_BYTES)

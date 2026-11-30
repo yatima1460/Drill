@@ -27,7 +27,7 @@ struct AnimatedIcon {
         let repetitions = read32(at: 4)
         let side = Int(DRILL_ICON_SIDE)
         let stride = 4 + Int(DRILL_ICON_RGBA_BYTES)
-        guard (2...Int(DRILL_GIF_MAX_FRAMES)).contains(count), length == 8 + count * stride else { return nil }
+        guard (1...Int(DRILL_GIF_MAX_FRAMES)).contains(count), length == 8 + count * stride else { return nil }
         var frames: [Frame] = []
         for index in 0..<count {
             let start = 8 + index * stride
@@ -57,7 +57,7 @@ struct AnimatedResultIcon: View {
             .scaledToFit()
             .task(id: reduceMotion) {
                 frame = 0
-                guard !reduceMotion else { return }
+                guard animation.frames.count > 1, !reduceMotion else { return }
                 var remaining = animation.repeatCount
                 while !Task.isCancelled {
                     do {

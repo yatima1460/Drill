@@ -91,7 +91,7 @@ pub(super) fn extract(bytes: &[u8]) -> Option<Vec<u8>> {
         }
         count += 1;
     }
-    if count < 2 {
+    if count == 0 {
         return None;
     }
     let repetitions = match decoder.repeat() {
@@ -184,6 +184,22 @@ mod tests {
             assert_eq!(result.len(), 8 + expected * (4 + 4096));
             assert_eq!(result[..4], (expected as u32).to_le_bytes());
         }
+    }
+
+    #[test]
+    fn returns_one_frame_for_a_still_gif() {
+        use gif::{Encoder, Frame};
+
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = Encoder::new(&mut bytes, 1, 1, &[255, 0, 0, 0, 0, 0]).unwrap();
+            let frame = Frame::from_indexed_pixels(1, 1, [0], None);
+            encoder.write_frame(&frame).unwrap();
+        }
+        let result = extract(&bytes).unwrap();
+        assert_eq!(result.len(), 8 + 4 + 4096);
+        assert_eq!(&result[..4], &1_u32.to_le_bytes());
+        assert_eq!(&result[12..16], &[255, 0, 0, 255]);
     }
 
     #[test]

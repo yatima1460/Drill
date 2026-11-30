@@ -100,7 +100,7 @@ private final class IconRead: Operation, @unchecked Sendable {
                     Self.gifFrames.insert(animation, for: key)
                     return IconArtwork(image: nil, availability: current, animation: animation)
                 }
-                return IconArtwork(image: image(for: current), availability: current)
+                return IconArtwork(image: typeIcon(), availability: current)
             }
             return IconArtwork(image: image(for: availability), availability: availability)
         }
@@ -114,7 +114,7 @@ private final class IconRead: Operation, @unchecked Sendable {
         guard !isCancelled else { return nil }
         if case .dataless = availability { return typeIcon() }
         if let preview = request.thumbnailVersion {
-            if case .localFile = availability, let path = String(data: request.path, encoding: .utf8),
+            if preview.type != .gif, case .localFile = availability, let path = String(data: request.path, encoding: .utf8),
                let thumbnail = thumbnail(at: path, type: preview.type) { return thumbnail }
             return typeIcon()
         }

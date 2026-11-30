@@ -252,6 +252,17 @@ func exerciseResultIcons() throws {
         $0 != movieArt && $0 != placeholderArt
     }
     let gifArt = try nativeReference(NSWorkspace.shared.icon(for: .gif))
+    let staticGIF = movies.appendingPathComponent("single-frame.gif")
+    // A 1 × 1 red GIF with one image block.
+    guard let staticBytes = Data(base64Encoded: "R0lGODlhAQABAIAAAP8AAAAAACwAAAAAAQABAAACAkQBADs=") else {
+        throw IconFailure(message: "Could not construct the single-frame GIF fixture")
+    }
+    try staticBytes.write(to: staticGIF)
+    try wait(rowWindow(staticGIF.path), "A single-frame GIF should render its sandboxed frame", until: redFrame)
+    let rejectedGIF = movies.appendingPathComponent("rejected.gif")
+    try manager.copyItem(at: gif, to: rejectedGIF)
+    try wait(rowWindow(rejectedGIF.path, decodeGIF: { _ in nil }),
+             "A rejected GIF should retain the file-type icon") { $0 == gifArt }
     let cloudGIF = rowWindow(reopenedGIF.path, inspect: { _ in iCloud }, decodeGIF: decode)
     try wait(cloudGIF, "An offloaded GIF must show its cloud badge even if frames are cached") {
         $0 != gifArt && $0 != placeholderArt && !redFrame($0)
