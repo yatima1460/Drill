@@ -17,8 +17,28 @@ extension SearchRow {
     }
 }
 
+enum FileIconAvailability: Sendable {
+    case localFile
+    case localDirectory
+    case dataless(inICloud: Bool)
+    case unavailable
+
+    var iCloudHelp: String? {
+        if case .dataless(inICloud: true) = self {
+            return "This file is stored in iCloud and hasn’t been downloaded."
+        }
+        return nil
+    }
+}
+
+private struct IconArtwork {
+    let image: CGImage?
+    let availability: FileIconAvailability
+}
+
 private struct IconRequest: Equatable {
     let path: Data
+    let fileExtension: String
     let isDirectory: Bool
     let embeddedExtension: String?
     let enabled: Bool
@@ -27,33 +47,65 @@ private struct IconRequest: Equatable {
 
 private final class IconRead: Operation, @unchecked Sendable {
     private let request: IconRequest
-    private let deliver: @MainActor (CGImage) -> Void
+    private let inspect: @Sendable (Data) -> FileIconAvailability
+    private let deliver: @MainActor (IconArtwork) -> Void
 
-    init(request: IconRequest, deliver: @escaping @MainActor (CGImage) -> Void) {
+    init(request: IconRequest, inspect: @escaping @Sendable (Data) -> FileIconAvailability,
+         deliver: @escaping @MainActor (IconArtwork) -> Void) {
         self.request = request
+        self.inspect = inspect
         self.deliver = deliver
     }
 
     override func main() {
         guard !isCancelled else { return }
-        let image: CGImage? = autoreleasepool {
-            if request.videoVersion != nil {
-                return videoThumbnail() ?? resultIconBitmap(NSWorkspace.shared.icon(for: .mpeg4Movie))
-            }
-            if let ext = request.embeddedExtension {
-                if !request.isDirectory, request.enabled, let decoded = embeddedIcon() {
-                    return decoded
-                }
-                // Ask for the file type alone. Icon Services never receives this path.
-                let type = request.isDirectory ? UTType.folder : (UTType(filenameExtension: ext) ?? .executable)
-                return resultIconBitmap(NSWorkspace.shared.icon(for: type))
-            }
-            return platformIcon()
+        let policy = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
+        let scope = IOPOL_SCOPE_THREAD
+        let previous = getiopolicy_np(policy, scope)
+        let canInspect = previous >= 0 && setiopolicy_np(policy, scope, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0
+        defer { if canInspect { _ = setiopolicy_np(policy, scope, previous) } }
+
+        let artwork = autoreleasepool {
+            let availability = canInspect ? inspect(request.path) : .unavailable
+            return IconArtwork(image: image(for: availability), availability: availability)
         }
-        guard let image, !isCancelled else { return }
+        guard !isCancelled else { return }
         Task { @MainActor in
-            if !self.isCancelled { self.deliver(image) }
+            if !self.isCancelled { self.deliver(artwork) }
         }
+    }
+
+    private func image(for availability: FileIconAvailability) -> CGImage? {
+        guard !isCancelled else { return nil }
+        if case .dataless = availability { return typeIcon() }
+        if request.videoVersion != nil {
+            if case .localFile = availability, let path = String(data: request.path, encoding: .utf8),
+               let thumbnail = videoThumbnail(at: path) { return thumbnail }
+            return typeIcon()
+        }
+        if request.embeddedExtension != nil {
+            if case .localFile = availability, !request.isDirectory, request.enabled, let decoded = embeddedIcon() { return decoded }
+            return typeIcon()
+        }
+        switch availability {
+        case .localFile, .localDirectory:
+            guard let path = String(data: request.path, encoding: .utf8) else { return nil }
+            return resultIconBitmap(NSWorkspace.shared.icon(forFile: path))
+        case .dataless, .unavailable:
+            return nil
+        }
+    }
+
+    private func typeIcon() -> CGImage? {
+        let type: UTType
+        if request.isDirectory {
+            type = .folder
+        } else if request.videoVersion != nil {
+            type = .mpeg4Movie
+        } else {
+            type = UTType(filenameExtension: request.fileExtension) ?? (request.embeddedExtension == nil ? .data : .executable)
+        }
+        return resultIconBitmap(NSWorkspace.shared.icon(for: type))
     }
 
     private func embeddedIcon() -> CGImage? {
@@ -72,57 +124,49 @@ private final class IconRead: Operation, @unchecked Sendable {
                        intent: .defaultIntent)
     }
 
-    private func videoThumbnail() -> CGImage? {
-        withLocalPath(allowDirectory: false) { path in
-            // Use the system thumbnail provider instead of parsing video in the icon worker.
-            let thumbnail = QLThumbnailGenerator.Request(
-                fileAt: URL(fileURLWithPath: path), size: CGSize(width: 32, height: 32),
-                scale: 2, representationTypes: .thumbnail
-            )
-            thumbnail.contentType = .mpeg4Movie
-            let generator = QLThumbnailGenerator.shared
-            let ready = DispatchSemaphore(value: 0)
-            let result = OSAllocatedUnfairLock(initialState: nil as CGImage?)
-            generator.generateBestRepresentation(for: thumbnail) { representation, _ in
-                result.withLock { $0 = representation?.cgImage }
-                ready.signal()
-            }
-            let deadline = DispatchTime.now() + .seconds(3)
-            while !isCancelled {
-                let nextPoll = min(deadline, .now() + .milliseconds(50))
-                if ready.wait(timeout: nextPoll) == .success {
-                    return result.withLock { $0 }
-                }
-                if DispatchTime.now() >= deadline { break }
-            }
-            generator.cancel(thumbnail)
-            return nil
+    private func videoThumbnail(at path: String) -> CGImage? {
+        // Use the system thumbnail provider instead of parsing video in the icon worker.
+        let thumbnail = QLThumbnailGenerator.Request(
+            fileAt: URL(fileURLWithPath: path), size: CGSize(width: 32, height: 32),
+            scale: 2, representationTypes: .thumbnail
+        )
+        thumbnail.contentType = .mpeg4Movie
+        let generator = QLThumbnailGenerator.shared
+        let ready = DispatchSemaphore(value: 0)
+        let result = OSAllocatedUnfairLock(initialState: nil as CGImage?)
+        generator.generateBestRepresentation(for: thumbnail) { representation, _ in
+            result.withLock { $0 = representation?.cgImage }
+            ready.signal()
         }
-    }
-
-    private func platformIcon() -> CGImage? {
-        withLocalPath(allowDirectory: true) { path in
-            resultIconBitmap(NSWorkspace.shared.icon(forFile: path))
+        let deadline = DispatchTime.now() + .seconds(3)
+        while !isCancelled {
+            let nextPoll = min(deadline, .now() + .milliseconds(50))
+            if ready.wait(timeout: nextPoll) == .success {
+                return result.withLock { $0 }
+            }
+            if DispatchTime.now() >= deadline { break }
         }
+        generator.cancel(thumbnail)
+        return nil
     }
+}
 
-    private func withLocalPath(allowDirectory: Bool, _ read: (String) -> CGImage?) -> CGImage? {
-        // NSString paths cannot represent every POSIX name. Never look up a lossy display path.
-        guard !isCancelled, let path = String(data: request.path, encoding: .utf8) else { return nil }
-        let policy = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
-        let scope = IOPOL_SCOPE_THREAD
-        let previous = getiopolicy_np(policy, scope)
-        guard previous >= 0, setiopolicy_np(policy, scope, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0
-        else { return nil }
-        defer { _ = setiopolicy_np(policy, scope, previous) }
-
-        var info = stat()
-        guard lstat(path, &info) == 0, info.st_flags & UInt32(SF_DATALESS) == 0,
-              !isCancelled else { return nil }
-        let kind = info.st_mode & S_IFMT
-        guard kind == S_IFREG || (allowDirectory && kind == S_IFDIR) else { return nil }
-        return read(path)
+func inspectFileIconAvailability(_ path: Data) -> FileIconAvailability {
+    var name = path
+    name.append(0)
+    var info = stat()
+    let status = name.withUnsafeBytes { bytes in
+        lstat(bytes.bindMemory(to: CChar.self).baseAddress!, &info)
     }
+    let kind = info.st_mode & S_IFMT
+    guard status == 0, kind == S_IFREG || kind == S_IFDIR else { return .unavailable }
+    guard info.st_flags & UInt32(SF_DATALESS) != 0 else { return kind == S_IFDIR ? .localDirectory : .localFile }
+    guard kind == S_IFREG, let path = String(data: path, encoding: .utf8) else {
+        return .dataless(inICloud: false)
+    }
+    let url = URL(fileURLWithPath: path)
+    let inICloud = (try? url.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true
+    return .dataless(inICloud: inICloud)
 }
 
 func resultIconBitmap(_ image: NSImage) -> CGImage? {
@@ -141,9 +185,10 @@ func resultIconBitmap(_ image: NSImage) -> CGImage? {
 
 struct ResultIcon: View {
     let row: SearchRow
+    var inspect: @Sendable (Data) -> FileIconAvailability = inspectFileIconAvailability
     @AppStorage("showExeIcons") private var showExeIcons = true
     @AppStorage("showAppImageIcons") private var showAppImageIcons = true
-    @State private var result: (request: IconRequest, image: CGImage)?
+    @State private var result: (request: IconRequest, artwork: IconArtwork)?
     @State private var read: Operation?
     private static let queue = makeQueue("Drill result icons")
     private static let videoQueue = makeQueue("Drill video thumbnails")
@@ -158,31 +203,42 @@ struct ResultIcon: View {
 
     private var request: IconRequest {
         let name = row.name.lowercased()
-        if name.hasSuffix(".exe") {
-            return IconRequest(path: row.path, isDirectory: row.isDirectory,
-                               embeddedExtension: "exe", enabled: showExeIcons)
-        }
-        if name.hasSuffix(".appimage") {
-            return IconRequest(path: row.path, isDirectory: row.isDirectory,
-                               embeddedExtension: "appimage", enabled: showAppImageIcons)
-        }
-        return IconRequest(path: row.path, isDirectory: row.isDirectory,
-                           embeddedExtension: nil, enabled: false,
+        let embedded = name.hasSuffix(".exe") ? "exe" : name.hasSuffix(".appimage") ? "appimage" : nil
+        return IconRequest(path: row.path, fileExtension: embedded ?? (name as NSString).pathExtension,
+                           isDirectory: row.isDirectory, embeddedExtension: embedded,
+                           enabled: embedded == "exe" ? showExeIcons : embedded == "appimage" && showAppImageIcons,
                            videoVersion: row.videoIconVersion)
     }
 
     var body: some View {
         let request = self.request
-        Group {
-            if let result, result.request == request {
-                Image(decorative: result.image, scale: 2).resizable().scaledToFit()
+        let artwork = result?.request == request ? result?.artwork : nil
+        let icon = Group {
+            if let image = artwork?.image {
+                Image(decorative: image, scale: 2).resizable().scaledToFit()
             } else {
-                Image(systemName: row.isDirectory ? "folder" : "doc")
-                    .foregroundStyle(.secondary)
+                Image(systemName: row.isDirectory ? "folder" : "doc").foregroundStyle(.secondary)
             }
         }
         .frame(width: 32, height: 32)
         .accessibilityHidden(true)
+        Group {
+            if let help = artwork?.availability.iCloudHelp {
+                icon.overlay(alignment: .bottomTrailing) {
+                    Image(systemName: "icloud.and.arrow.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .padding(3)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 4))
+                        .opacity(0.85)
+                        .allowsHitTesting(false)
+                }
+                .contentShape(Rectangle())
+                .help(help)
+            } else {
+                icon
+            }
+        }
         .task(id: request) {
             read?.cancel()
             result = nil
@@ -194,7 +250,7 @@ struct ResultIcon: View {
                 do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
             }
             guard !Task.isCancelled else { return }
-            let operation = IconRead(request: request) { result = (request, $0) }
+            let operation = IconRead(request: request, inspect: inspect) { result = (request, $0) }
             read = operation
             queue.addOperation(operation)
         }

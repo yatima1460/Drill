@@ -52,11 +52,12 @@ func exerciseResultIcons() throws {
         return try snapshot(reference)
     }
 
-    func rowWindow(_ path: String, directory: Bool = false) -> NSWindow {
+    func rowWindow(_ path: String, directory: Bool = false,
+                   inspect: @escaping @Sendable (Data) -> FileIconAvailability = inspectFileIconAvailability) -> NSWindow {
         let url = URL(fileURLWithPath: path, isDirectory: directory)
         let row = SearchRow(url: url, path: Data(url.path.utf8), name: url.lastPathComponent, rank: 0,
                             isDirectory: directory, size: nil, modifiedSeconds: nil, modifiedNanos: 0)
-        return mount(ResultIcon(row: row))
+        return mount(ResultIcon(row: row, inspect: inspect))
     }
 
     @discardableResult
@@ -145,6 +146,19 @@ func exerciseResultIcons() throws {
     let link = movies.appendingPathComponent("link.mp4")
     try manager.createSymbolicLink(at: link, withDestinationURL: mp4)
     let movieArt = try nativeReference(NSWorkspace.shared.icon(for: .mpeg4Movie))
+    let iCloud = FileIconAvailability.dataless(inICloud: true)
+    try require(iCloud.iCloudHelp == "This file is stored in iCloud and hasn’t been downloaded.",
+                "An iCloud placeholder should explain the cloud badge")
+    try require(FileIconAvailability.localFile.iCloudHelp == nil
+                && FileIconAvailability.dataless(inICloud: false).iCloudHelp == nil,
+                "Downloaded and non-iCloud files should have no iCloud tooltip")
+    let placeholderArt = try snapshot(mount(Image(systemName: "doc").foregroundStyle(.secondary)
+        .frame(width: 32, height: 32)))
+    try wait(rowWindow(mp4.path, inspect: { _ in iCloud }), "iCloud files should show a badge over their file icon") {
+        $0 != movieArt && $0 != placeholderArt
+    }
+    try wait(rowWindow(mp4.path, inspect: { _ in .dataless(inICloud: false) }),
+             "An offline file from another provider should have the regular icon") { $0 == movieArt }
     for file in [invalid, link] {
         try wait(rowWindow(file.path), "Unavailable video frames should show the movie icon") { $0 == movieArt }
     }
@@ -155,8 +169,6 @@ func exerciseResultIcons() throws {
         $0 == folderIcon
     }
 
-    let placeholder = try snapshot(mount(Image(systemName: "doc").foregroundStyle(.secondary)
-        .frame(width: 32, height: 32)))
     let fixtures = [("tools/exe-icon-wasm/tests/fixtures/icon-pe32.exe", "exe", "showExeIcons"),
                     ("tools/appimage-icon-wasm/tests/fixtures/linked-png.AppImage", "appimage", "showAppImageIcons")]
     for (path, ext, key) in fixtures {
@@ -168,7 +180,7 @@ func exerciseResultIcons() throws {
         try wait(window, "Disabled \(ext) preview did not show the generic type icon") { $0 == generic }
         preferences.set(true, forKey: key)
         let embedded = try wait(window, "Enabling \(ext) previews did not update the visible row") {
-            $0 != generic && $0 != placeholder
+            $0 != generic && $0 != placeholderArt
         }
         preferences.set(false, forKey: key)
         try wait(window, "Disabling \(ext) previews did not clear the embedded artwork") { $0 == generic }
