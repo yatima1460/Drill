@@ -53,12 +53,12 @@ func exerciseResultIcons() throws {
         return try snapshot(reference)
     }
 
-    func rowWindow(_ path: String, directory: Bool = false,
+    func rowWindow(_ path: String, directory: Bool = false, reduceMotion: Bool = false,
                    inspect: @escaping @Sendable (Data) -> FileIconAvailability = inspectFileIconAvailability) -> NSWindow {
         let url = URL(fileURLWithPath: path, isDirectory: directory)
         let row = SearchRow(url: url, path: Data(url.path.utf8), name: url.lastPathComponent, rank: 0,
                             isDirectory: directory, size: nil, modifiedSeconds: nil, modifiedNanos: 0)
-        return mount(ResultIcon(row: row, inspect: inspect))
+        return mount(ResultIcon(row: row, inspect: inspect, reduceMotionOverride: reduceMotion))
     }
 
     @discardableResult
@@ -157,6 +157,12 @@ func exerciseResultIcons() throws {
         return color.blueComponent - color.redComponent > 0.25 && color.greenComponent > 0.6
     }
     try wait(gifWindow, "The GIF should loop back to its first frame", until: redFrame)
+    let stillGIF = rowWindow(gif.path, reduceMotion: true)
+    try wait(stillGIF, "Reduce Motion should show the first GIF frame", until: redFrame)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.4))
+    let stillFrame = try snapshot(stillGIF)
+    try require(redFrame(stillFrame), "Reduce Motion should keep the GIF still")
+
 
     let movies = manager.temporaryDirectory.appendingPathComponent("DrillMovies-\(UUID())", isDirectory: true)
     try manager.createDirectory(at: movies, withIntermediateDirectories: false)

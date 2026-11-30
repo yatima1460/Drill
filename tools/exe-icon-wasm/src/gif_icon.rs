@@ -18,6 +18,11 @@ pub(super) fn extract(bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let frame_limit = (8_000_000 / (width * height)).min(32);
+    let transparent = Rgba([0; 4]);
+    let background = decoder
+        .bg_color()
+        .and_then(|index| decoder.global_palette()?.get(index * 3..index * 3 + 3))
+        .map_or(transparent, |rgb| Rgba([rgb[0], rgb[1], rgb[2], 255]));
     let mut canvas = RgbaImage::new(width, height);
     let mut output = vec![0; 8];
     let mut count = 0_u32;
@@ -29,6 +34,16 @@ pub(super) fn extract(bytes: &[u8]) -> Option<Vec<u8>> {
         let (w, h) = (u32::from(frame.width), u32::from(frame.height));
         if w == 0 || h == 0 || x + w > width || y + h > height {
             return None;
+        }
+        let frame_background = if frame.transparent.is_some() {
+            transparent
+        } else {
+            background
+        };
+        if count == 0 && frame_background != transparent {
+            canvas
+                .pixels_mut()
+                .for_each(|pixel| *pixel = frame_background);
         }
         let previous = (frame.dispose == DisposalMethod::Previous).then(|| canvas.clone());
         for (index, pixel) in frame.buffer.chunks_exact(4).enumerate() {
@@ -55,7 +70,7 @@ pub(super) fn extract(bytes: &[u8]) -> Option<Vec<u8>> {
             DisposalMethod::Background => {
                 for row in y..y + h {
                     for col in x..x + w {
-                        canvas.put_pixel(col, row, Rgba([0; 4]));
+                        canvas.put_pixel(col, row, frame_background);
                     }
                 }
             }
@@ -94,6 +109,46 @@ mod tests {
             &[0, 255, 255, 255]
         );
         assert_eq!(&result[12..16], &[0; 4]);
+    }
+
+    #[test]
+    fn preserves_background_and_restores_previous_partial_frames() {
+        use gif::{DisposalMethod, Encoder, Frame};
+        use std::borrow::Cow;
+
+        let mut bytes = Vec::new();
+        {
+            let palette = &[0, 255, 0, 255, 0, 0, 0, 0, 255];
+            let mut encoder = Encoder::new(&mut bytes, 32, 16, palette).unwrap();
+            for (left, color, dispose) in [
+                (0, 1, DisposalMethod::Background),
+                (8, 2, DisposalMethod::Previous),
+                (16, 1, DisposalMethod::Keep),
+            ] {
+                encoder
+                    .write_frame(&Frame {
+                        left,
+                        width: 8,
+                        height: 16,
+                        dispose,
+                        buffer: Cow::Owned(vec![color; 8 * 16]),
+                        ..Frame::default()
+                    })
+                    .unwrap();
+            }
+        }
+        let result = extract(&bytes).unwrap();
+        let green = &[0, 255, 0, 255];
+        let pixel = |frame: usize, x: usize| {
+            let index = 12 + frame * (4 + 4096) + (16 * 32 + x) * 4;
+            &result[index..index + 4]
+        };
+        assert_eq!(pixel(0, 3), &[255, 0, 0, 255]);
+        assert_eq!(pixel(0, 11), green);
+        assert_eq!(pixel(1, 3), green);
+        assert_eq!(pixel(1, 11), &[0, 0, 255, 255]);
+        assert_eq!(pixel(2, 11), green);
+        assert_eq!(pixel(2, 19), &[255, 0, 0, 255]);
     }
 
     #[test]

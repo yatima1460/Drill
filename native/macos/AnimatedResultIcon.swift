@@ -47,7 +47,7 @@ struct AnimatedIcon {
 
 struct AnimatedResultIcon: View {
     let animation: AnimatedIcon
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let reduceMotion: Bool
     @State private var frame = 0
 
     var body: some View {

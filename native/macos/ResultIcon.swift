@@ -204,6 +204,8 @@ func resultIconBitmap(_ image: NSImage) -> CGImage? {
 struct ResultIcon: View {
     let row: SearchRow
     var inspect: @Sendable (Data) -> FileIconAvailability = inspectFileIconAvailability
+    var reduceMotionOverride: Bool?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("showExeIcons") private var showExeIcons = true
     @AppStorage("showAppImageIcons") private var showAppImageIcons = true
     @State private var result: (request: IconRequest, artwork: IconArtwork)?
@@ -233,7 +235,7 @@ struct ResultIcon: View {
         let artwork = result?.request == request ? result?.artwork : nil
         let icon = Group {
             if let animation = artwork?.animation {
-                AnimatedResultIcon(animation: animation).id(animation.id)
+                AnimatedResultIcon(animation: animation, reduceMotion: reduceMotionOverride ?? reduceMotion).id(animation.id)
             } else if let image = artwork?.image {
                 Image(decorative: image, scale: 2).resizable().scaledToFit()
             } else {
