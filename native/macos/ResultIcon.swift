@@ -23,11 +23,15 @@ enum FileIconAvailability: Sendable {
     case dataless(inICloud: Bool)
     case unavailable
 
-    var iCloudHelp: String? {
-        if case .dataless(inICloud: true) = self {
+    var downloadHelp: String? {
+        switch self {
+        case .dataless(inICloud: true):
             return "This file is stored in iCloud and hasn’t been downloaded."
+        case .dataless(inICloud: false):
+            return "This file hasn’t been downloaded to this Mac."
+        default:
+            return nil
         }
-        return nil
     }
 }
 
@@ -161,9 +165,8 @@ let inspectFileIconAvailability: @Sendable (Data) -> FileIconAvailability = { pa
     let kind = info.st_mode & S_IFMT
     guard status == 0, kind == S_IFREG || kind == S_IFDIR else { return .unavailable }
     guard info.st_flags & UInt32(SF_DATALESS) != 0 else { return kind == S_IFDIR ? .localDirectory : .localFile }
-    guard kind == S_IFREG, let path = String(data: path, encoding: .utf8) else {
-        return .dataless(inICloud: false)
-    }
+    guard kind == S_IFREG else { return .unavailable }
+    guard let path = String(data: path, encoding: .utf8) else { return .dataless(inICloud: false) }
     let url = URL(fileURLWithPath: path)
     let inICloud = (try? url.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true
     return .dataless(inICloud: inICloud)
@@ -223,7 +226,7 @@ struct ResultIcon: View {
         .frame(width: 32, height: 32)
         .accessibilityHidden(true)
         Group {
-            if let help = artwork?.availability.iCloudHelp {
+            if let help = artwork?.availability.downloadHelp {
                 icon.overlay(alignment: .bottomTrailing) {
                     Image(systemName: "icloud.and.arrow.down")
                         .font(.system(size: 10, weight: .semibold))
@@ -233,8 +236,7 @@ struct ResultIcon: View {
                         .opacity(0.85)
                         .allowsHitTesting(false)
                 }
-                .contentShape(Rectangle())
-                .help(help)
+                .background { IconHoverTip(message: help) }
             } else {
                 icon
             }
