@@ -1,17 +1,6 @@
 name: Rust proofs
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/proofs.yml'
-      - '.cargo/**'
-      - 'rust-toolchain.toml'
-      - 'Makefile'
-      - 'verification/**'
-      # Modules imported directly by verification/proofs.rs.
-      - 'crates/drill-core/src/file_filter.rs'
-      - 'crates/drill-desktop/src/result_order.rs'
-      - 'tools/appimage-icon-wasm/src/bounds.rs'
-      - 'tools/exe-icon-wasm/src/resource.rs'
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read

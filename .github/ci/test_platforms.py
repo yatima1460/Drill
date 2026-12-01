@@ -1,5 +1,5 @@
 import unittest
-from platforms import ALL, DESKTOP, check_outputs, scans_source, select
+from platforms import ALL, DESKTOP, check_outputs, matches_workflow_paths, scans_source, select
 
 
 class PlatformRouting(unittest.TestCase):
@@ -99,6 +99,105 @@ class PlatformRouting(unittest.TestCase):
             self.assertEqual(select([path], "push"), (ALL, True), path)
         outputs = check_outputs(["native/macos/SearchWindow.swift", "crates/drill-icons/src/lib.rs"], "push")
         self.assertEqual({key for key, value in outputs.items() if value}, ALL | {"release", "duplicates"})
+
+    def test_windows_system_search_preserves_pr_path_selection(self):
+        for path in [
+            ".github/workflows/windows-search.yml",
+            ".github/ci/windows_resource_smoke.py",
+            ".cargo/config.toml",
+            "Cargo.lock",
+            "crates/drill-core/src/lib.rs",
+            "crates/drill-windows/README.md",
+            "tests/native_ui/fixtures/mac-bundles/example/Contents/Info.plist",
+            "src/assets/roots_mac.txt",
+            "src/assets/drill-macos.png",
+        ]:
+            with self.subTest(path=path):
+                self.assertTrue(check_outputs([path], "pull_request")["windows-search"])
+                self.assertFalse(check_outputs([path], "push")["windows-search"])
+        for path in [
+            ".github/workflows/rust.yml",
+            "native/macos/DrillApp.swift",
+            "crates/drill-gtk/src/lib.rs",
+            "crates/drill-core-example/src/lib.rs",
+            "src/assets/roots_subdir/windows.txt",
+            "src/assets/nested/roots_windows.txt",
+        ]:
+            with self.subTest(path=path):
+                self.assertFalse(check_outputs([path], "pull_request")["windows-search"])
+        self.assertFalse(check_outputs([], "workflow_dispatch")["windows-search"])
+
+    def test_workflow_globs_apply_ordered_filters_per_file(self):
+        patterns = ("**/*.sh", "!vendor/**", "vendor/keep.sh")
+        self.assertTrue(matches_workflow_paths("launch.sh", patterns))
+        self.assertTrue(matches_workflow_paths("scripts/nested/launch.sh", patterns))
+        self.assertTrue(matches_workflow_paths("vendor/keep.sh", patterns))
+        self.assertFalse(matches_workflow_paths("vendor/nested/keep.sh", patterns))
+        self.assertFalse(matches_workflow_paths("launch.sh.bak", patterns))
+        self.assertFalse(matches_workflow_paths("docs/deep/asset.svg", ("docs/*.svg",)))
+
+    def test_automatic_linux_checks(self):
+        fixtures = {
+            "Cargo.toml": {"mutations", "offline-source"},
+            "crates/drill-core/src/file_filter.rs": {"mutations", "proofs"},
+            "crates/drill-core/README.md": set(),
+            "crates/drill-swift/Cargo.toml": {"offline-source"},
+            "vendor/jscpd/rust/Cargo.lock": set(),
+            "vendor/other/Cargo.lock": {"offline-source"},
+            "vendor/example/build.sh": set(),
+            "Start Drill.command": {"shellcheck"},
+            "scripts/test-mutants.sh": {"shellcheck", "mutations"},
+            ".github/workflows/source-quality.yml": {"shellcheck"},
+            "docs/index.html": {"website"},
+            "docs/sub/asset.avif": {"website"},
+            "docs/CNAME": {"website"},
+            "docs/sub/robots.txt": set(),
+            "docs/index.markdown": set(),
+            "tools/website-ci/package.json": {"website"},
+        }
+        jobs = {"mutations", "proofs", "shellcheck", "offline-source", "website"}
+        for path, expected in fixtures.items():
+            with self.subTest(path=path):
+                outputs = check_outputs([path], "pull_request")
+                self.assertEqual({job for job in jobs if outputs[job]}, expected)
+        outputs = check_outputs(["vendor/example/build.sh", "scripts/test-mutants.sh"], "pull_request")
+        self.assertTrue(outputs["shellcheck"])
+
+    def test_automatic_linux_checks_on_main(self):
+        self.assertTrue(check_outputs(["scripts/example.sh"], "push")["shellcheck"])
+        self.assertFalse(check_outputs(["vendor/example/build.sh"], "push")["shellcheck"])
+        outputs = check_outputs(["Cargo.toml", "Makefile"], "push")
+        for job in ("mutations", "proofs", "offline-source"):
+            self.assertFalse(outputs[job], job)
+
+    def test_pages_and_website_main_routing(self):
+        for paths, expected in [
+            (["docs/index.html"], {"pages"}),
+            (["docs/verification.md", "src/main.rs"], {"pages"}),
+            (["docs/index.html", "tests/native_ui/linux.py"], {"pages"}),
+            ([".github/workflows/pages.yml", "src/main.rs"], {"pages"}),
+            ([".github/workflows/pages-build.yml"], {"pages"}),
+            ([".github/actions/publish-pages/action.yml"], {"pages"}),
+            ([".github/ci/check-pages-main.sh"], {"pages"}),
+            (["tools/website-ci/package.json"], {"website"}),
+            ([".github/workflows/website.yml"], {"website"}),
+            (["docs/README.MARKDOWN", "tools/website-ci/package.json"], {"pages", "pages-force-validate"}),
+            ([".github/workflows/pages.yml", ".github/workflows/website.yml"], {"pages", "pages-force-validate"}),
+            (["tools/website-ci-extra/package.json", "docs-extra/index.html"], set()),
+        ]:
+            with self.subTest(paths=paths):
+                outputs = check_outputs(paths, "push")
+                jobs = {"website", "pages", "pages-force-validate"}
+                self.assertEqual({job for job in jobs if outputs[job]}, expected)
+
+    def test_pages_only_runs_automatically_on_push(self):
+        paths = ["docs/index.html", ".github/workflows/pages.yml", "tools/website-ci/package.json"]
+        for event in ("pull_request", "workflow_dispatch"):
+            with self.subTest(event=event):
+                outputs = check_outputs(paths, event)
+                self.assertFalse(outputs["pages"])
+                self.assertFalse(outputs["pages-force-validate"])
+                self.assertEqual(outputs["website"], event == "pull_request")
 
     def test_detector_source_runs_only_the_duplicate_check(self):
         for event in ("pull_request", "push"):

@@ -1,16 +1,6 @@
 name: Offline source bundle
 on:
-  pull_request:
-    paths:
-      - 'scripts/package-offline-source.sh'
-      - 'scripts/build-swift-ui.py'
-      - '.github/workflows/offline-source.yml'
-      - '.github/ci/ubuntu-apt-get.sh'
-      - '**/Cargo.toml'
-      - '**/Cargo.lock'
-      - '!vendor/jscpd/**'
-      - '.cargo/**'
-      - 'rust-toolchain.toml'
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read

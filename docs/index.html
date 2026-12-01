@@ -33,9 +33,35 @@
         <p class="release-date" id="release-date"><a href="https://github.com/yatima1460/Drill/releases/latest">Latest release</a></p>
         <p class="release-feed"><a type="application/atom+xml" href="https://github.com/yatima1460/Drill/releases.atom">Subscribe to the release feed</a></p>
         <div class="hero-actions" id="release-actions">
-          <div class="download-group-actions">
-            <a class="btn btn-primary" href="https://github.com/yatima1460/Drill/releases/latest">Download latest release</a>
-            <a class="btn btn-primary btn-with-icon" id="aur-download" href="https://aur.archlinux.org/packages/drill-search" target="_blank" rel="noopener noreferrer" aria-label="AUR (opens in a new tab)">
+          <table class="download-table" id="download-table" aria-label="Drill downloads by platform and architecture" hidden>
+            <thead>
+              <tr>
+                <th scope="col">Platform</th>
+                <th scope="col">x86-64</th>
+                <th scope="col">ARM64</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-os="macos">
+                <th scope="row">macOS <small class="download-note">13 or later</small></th>
+                <td><div class="download-cell" id="macos-x86-64">Unavailable</div></td>
+                <td><div class="download-cell" id="macos-arm64">Unavailable</div></td>
+              </tr>
+              <tr data-os="windows">
+                <th scope="row">Windows</th>
+                <td><div class="download-cell" id="windows-x86-64">Unavailable</div></td>
+                <td><div class="download-cell" id="windows-arm64">Unavailable</div></td>
+              </tr>
+              <tr data-os="linux">
+                <th scope="row">Linux</th>
+                <td><div class="download-cell" id="linux-x86-64">Unavailable</div></td>
+                <td><div class="download-cell" id="linux-arm64">Unavailable</div></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="download-options">
+            <a class="btn btn-primary" id="release-fallback" href="https://github.com/yatima1460/Drill/releases/latest">Download latest release</a>
+            <a class="btn btn-primary btn-with-icon" id="aur-download" href="https://aur.archlinux.org/packages/drill-search" target="_blank" rel="noopener noreferrer" aria-label="AUR (Arch User Repository, opens in a new tab)">
               <img class="os-icon-img" src="arch-linux-logo.svg" alt="" /> AUR <small aria-hidden="true">↗</small>
             </a>
           </div>
@@ -58,23 +84,20 @@
           <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 .198a8 8 0 0 0-2.53 15.59c.4.073.546-.174.546-.386 0-.19-.007-.693-.01-1.36-2.22.483-2.69-1.07-2.69-1.07-.364-.924-.89-1.17-.89-1.17-.727-.497.055-.487.055-.487.804.056 1.227.825 1.227.825.714 1.222 1.872.869 2.328.665.072-.517.28-.87.508-1.07-1.773-.202-3.638-.886-3.638-3.944 0-.872.312-1.586.824-2.145-.083-.202-.357-1.016.078-2.117 0 0 .672-.215 2.2.82a7.62 7.62 0 0 1 4.004 0c1.527-1.035 2.198-.82 2.198-.82.437 1.101.163 1.915.08 2.117.513.559.823 1.273.823 2.145 0 3.066-1.868 3.74-3.648 3.938.287.246.543.732.543 1.476 0 1.065-.01 1.923-.01 2.185 0 .214.145.463.55.384A8 8 0 0 0 8 .198Z"></path></svg>
           <span>GitHub</span>
         </a>
-        <a href="https://github.com/yatima1460/Drill" target="_blank" rel="noopener noreferrer"
-          >github.com/yatima1460/Drill</a
-        >
       </div>
       <div class="footer-tagline">
         <a href="https://yatima.me" target="_blank" rel="noopener noreferrer">Made with ♥ by yatima</a>
       </div>
       <div class="footer-badge">
         <a
-          href="https://github.com/yatima1460/Drill/actions/workflows/rust.yml"
+          href="https://github.com/yatima1460/Drill/actions/workflows/rust.yml?query=branch%3Amain+event%3Apush"
           target="_blank"
           rel="noopener noreferrer"
-          aria-label="Rust build and release status on main"
+          aria-label="Build and release status for pushes to main"
         >
           <img
-            src="https://github.com/yatima1460/Drill/actions/workflows/rust.yml/badge.svg?branch=main"
-            alt="Rust build and release status on main"
+            src="https://github.com/yatima1460/Drill/actions/workflows/rust.yml/badge.svg?branch=main&amp;event=push"
+            alt="Build and release status for pushes to main"
           />
         </a>
       </div>

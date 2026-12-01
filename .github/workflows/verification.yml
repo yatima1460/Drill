@@ -1,29 +1,6 @@
 name: Rust verification
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/verification.yml'
-      - '.github/ci/ubuntu-apt-get.sh'
-      - '.cargo/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - 'build.rs'
-      - 'Makefile'
-      - 'scripts/test-mutants.sh'
-      - 'verification/tools.env'
-      # cargo-mutants runs the unmodified tests in each package before mutating.
-      - 'src/**'
-      - 'tests/**'
-      - 'crates/drill-core/**'
-      - 'crates/drill-query/**'
-      - 'crates/drill-icons/**'
-      - 'crates/drill-gtk/**'
-      - 'crates/drill-desktop/**'
-      - 'crates/drill-windows/**'
-      - 'tools/appimage-icon-wasm/**'
-      - 'tools/exe-icon-wasm/**'
-      - '!**/*.md'
+  workflow_call:
   workflow_dispatch:
     inputs:
       scope:
