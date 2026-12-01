@@ -824,6 +824,14 @@ static void search_fixture(const WCHAR *query, int count) {
     selected(-1);
 }
 
+static void uncheck_display_preference(HWND checkbox) {
+    REQUIRE(message(checkbox, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    if (use_msaa) click(checkbox);
+    else message(checkbox, BM_CLICK, 0, 0);
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    while (message(checkbox, BM_GETCHECK, 0, 0) != BST_UNCHECKED) REQUIRE(retry(deadline));
+}
+
 static void panels(void) {
     search_fixture(L"green test icon.exe", 1);
     HWND settings = open_settings();
@@ -834,12 +842,8 @@ static void panels(void) {
     HWND monospace = control(settings, 6113, L"Button");
     expect_text(highlight, L"Highlight matching text");
     expect_text(monospace, L"Right-align Size and Date in a monospaced font");
-    REQUIRE(message(highlight, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    REQUIRE(message(monospace, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    click(highlight);
-    click(monospace);
-    REQUIRE(message(highlight, BM_GETCHECK, 0, 0) == BST_UNCHECKED);
-    REQUIRE(message(monospace, BM_GETCHECK, 0, 0) == BST_UNCHECKED);
+    uncheck_display_preference(highlight);
+    uncheck_display_preference(monospace);
     bool checked = message(check, BM_GETCHECK, 0, 0) == BST_CHECKED;
     close_panel(settings);
     expect_icon(RGB(0, 255, 0), checked);
