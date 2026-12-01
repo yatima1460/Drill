@@ -189,13 +189,25 @@ def check_views(window, root, first, second):
     parent = window.cell(names.index(root.name), tree)
     api.click(parent, count=2)
     wait("disclosed tree node can collapse", lambda: first in visible_tree_names(), False)
-    api.click(parent, count=2)
+    xdotool("key", "Return")
     wait("closed tree node can expand", lambda: first in visible_tree_names(), True)
     api.click(window.cell(visible_tree_names().index(first), tree))
 
     window.set_view("Table")
     wait("table restores all columns", lambda: api.prop(window.table, "Table", "NColumns"), 4)
     wait("table retains the sorted selection across views", window.selected, [1])
+
+    header = api.call(window.table, "Table", "GetColumnHeader", "i", 0)
+    api.click(header)
+    wait("ascending table after the view round trip", window.names, [first, second])
+    window.set_view("Tree")
+    wait("tree selection survives a change in sibling order", tree_selected, [first])
+    wait("tree applies the new sibling order", lambda: visible_tree_names()[-2:], [first, second])
+
+    window.set_view("Table")
+    api.click(header)
+    wait("descending table restored", window.names, [second, first])
+    wait("selection survives restoring table order", window.selected, [1])
 
 
 def check_display_preferences(window, config_path):

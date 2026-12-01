@@ -3,11 +3,26 @@
 
 enum { NODE_ID, NODE_ROW, NODE_NAME };
 
-typedef struct TreeEntry {
+typedef struct TreeEntry TreeEntry;
+
+typedef struct {
+    TreeEntry *last;
+    gint count;
+} TreeSiblings;
+
+struct TreeEntry {
     uint64_t id, row_id;
     GtkTreeIter iter;
-    struct TreeEntry *last_child;
-} TreeEntry;
+    TreeSiblings children;
+    gint sibling_index;
+};
+
+typedef struct {
+    GArray *indices;
+    TreeEntry *last;
+    TreeSiblings *siblings;
+    bool changed;
+} SiblingOrder;
 
 struct DrillGtkTable {
     GtkWidget *stack, *entry;
@@ -16,7 +31,7 @@ struct DrillGtkTable {
     GtkListStore *positions;
     GtkTreeStore *hierarchy;
     GHashTable *nodes, *result_nodes;
-    TreeEntry *last_root;
+    TreeSiblings roots;
     size_t tree_nodes, tree_rows;
     GtkCellRenderer *metadata[2];
     DrillModel *model;
@@ -532,7 +547,7 @@ void drill_gtk_table_query(DrillGtkTable *table, const char *query, bool apps) {
     g_hash_table_remove_all(table->nodes);
     table->tree_revision = table->tree_order_revision = UINT64_MAX;
     table->tree_nodes = table->tree_rows = 0;
-    table->last_root = NULL;
+    table->roots = (TreeSiblings){0};
     table->grid_last = -1;
     table->first_press = 0;
     table->applying = false;
@@ -548,30 +563,57 @@ static void set_tree_result(DrillGtkTable *table, TreeEntry *entry, const DrillT
                        NODE_ROW, node->row_id, NODE_NAME, node->name, -1);
 }
 
-static void place_tree_node(DrillGtkTable *table, const DrillTreeNode *node, bool reorder) {
+static void free_sibling_order(gpointer data) {
+    SiblingOrder *order = data;
+    g_array_unref(order->indices);
+    g_free(order);
+}
+
+static void record_sibling_order(GHashTable *orders, TreeEntry *parent, TreeSiblings *siblings,
+                                 TreeEntry *entry) {
+    SiblingOrder *order = g_hash_table_lookup(orders, parent);
+    if (!order) {
+        order = g_new0(SiblingOrder, 1);
+        order->indices = g_array_sized_new(FALSE, FALSE, sizeof(gint), siblings->count);
+        order->siblings = siblings;
+        g_hash_table_insert(orders, parent, order);
+    }
+    gint destination = (gint)order->indices->len;
+    if (destination != entry->sibling_index)
+        order->changed = true;
+    g_array_append_val(order->indices, entry->sibling_index);
+    entry->sibling_index = destination;
+    order->last = entry;
+}
+
+static void reorder_siblings(gpointer key, gpointer value, gpointer data) {
+    TreeEntry *parent = key;
+    SiblingOrder *order = value;
+    DrillGtkTable *table = data;
+    if (order->changed)
+        gtk_tree_store_reorder(table->hierarchy, parent ? &parent->iter : NULL,
+                               (gint *)order->indices->data);
+    order->siblings->last = order->last;
+}
+
+static void place_tree_node(DrillGtkTable *table, const DrillTreeNode *node, GHashTable *orders) {
     TreeEntry *parent = node->parent_id ? g_hash_table_lookup(table->nodes, &node->parent_id) : NULL;
-    TreeEntry **last = parent ? &parent->last_child : &table->last_root;
-    GtkTreeIter *previous = *last ? &(*last)->iter : NULL;
+    TreeSiblings *siblings = parent ? &parent->children : &table->roots;
     TreeEntry *entry = g_hash_table_lookup(table->nodes, &node->id);
     if (!entry) {
         entry = g_new0(TreeEntry, 1);
         entry->id = node->id;
+        entry->sibling_index = siblings->count++;
+        GtkTreeIter *previous = siblings->last ? &siblings->last->iter : NULL;
         gtk_tree_store_insert_after(table->hierarchy, &entry->iter, parent ? &parent->iter : NULL, previous);
+        siblings->last = entry;
         g_hash_table_insert(table->nodes, &entry->id, entry);
         set_tree_result(table, entry, node);
-    } else {
-        GtkTreeIter before = entry->iter;
-        uint64_t sibling = 0;
-        if (gtk_tree_model_iter_previous(GTK_TREE_MODEL(table->hierarchy), &before))
-            gtk_tree_model_get(GTK_TREE_MODEL(table->hierarchy), &before, NODE_ID, &sibling, -1);
-        if (sibling != (*last ? (*last)->id : 0))
-            gtk_tree_store_move_after(table->hierarchy, &entry->iter, previous);
-        if (entry->row_id != node->row_id)
-            set_tree_result(table, entry, node);
+    } else if (entry->row_id != node->row_id) {
+        set_tree_result(table, entry, node);
     }
-    if (reorder)
-        entry->last_child = NULL;
-    *last = entry;
+    if (orders)
+        record_sibling_order(orders, parent, siblings, entry);
 }
 
 static void update_tree(DrillGtkTable *table, size_t rows) {
@@ -581,14 +623,16 @@ static void update_tree(DrillGtkTable *table, size_t rows) {
 
     uint64_t order = drill_tree_order_revision(table->model);
     bool reorder = order != table->tree_order_revision;
-    if (reorder)
-        table->last_root = NULL;
+    g_autoptr(GHashTable) orders = reorder && table->tree_nodes
+        ? g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, free_sibling_order) : NULL;
     size_t count = drill_tree_node_count(table->model);
     for (size_t i = reorder ? 0 : table->tree_nodes; i < count; ++i) {
         DrillTreeNode node;
         if (drill_tree_node(table->model, i, &node))
-            place_tree_node(table, &node, reorder);
+            place_tree_node(table, &node, orders);
     }
+    if (orders)
+        g_hash_table_foreach(orders, reorder_siblings, table);
     // A folder already shown for its descendants can become an actionable
     // result. New flat rows are visited in delivery order independently of sort.
     for (size_t i = reorder ? rows : table->tree_rows; i < rows; ++i) {
