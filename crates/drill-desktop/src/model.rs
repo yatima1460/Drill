@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 const DEBOUNCE: Duration = Duration::from_millis(250);
 const BATCH_SIZE: usize = 256;
-const PAGE_SIZE: usize = 10_000;
+const DEFAULT_PAGE_SIZE: usize = 10_000;
 
 enum Phase {
     Debouncing(Instant),
@@ -26,6 +26,7 @@ pub(super) struct Model {
     query: String,
     apps: bool,
     page_size: usize,
+    page_start: usize,
     batch_size: usize,
     limit: usize,
     phase: Phase,
@@ -39,7 +40,7 @@ pub(super) struct Model {
 
 impl Model {
     pub fn new(root: Option<PathBuf>) -> Self {
-        Self::with_limits(root, PAGE_SIZE, BATCH_SIZE)
+        Self::with_limits(root, DEFAULT_PAGE_SIZE, BATCH_SIZE)
     }
 
     pub fn with_limits(root: Option<PathBuf>, page_size: usize, batch_size: usize) -> Self {
@@ -61,8 +62,13 @@ impl Model {
             query: String::new(),
             apps: false,
             page_size,
+            page_start: 0,
             batch_size,
-            limit: page_size,
+            limit: if page_size == 0 {
+                usize::MAX
+            } else {
+                page_size
+            },
             phase: Phase::Running(session),
             rows: Rows::new(),
             tree: Tree::default(),
@@ -105,7 +111,8 @@ impl Model {
         self.rows.clear();
         self.icons.clear();
         self.icon_revision += 1;
-        self.limit = self.page_size;
+        self.page_start = 0;
+        self.update_limit();
         #[cfg(target_os = "linux")]
         if self.apps && !apps {
             self.roots.catalog = Default::default();
@@ -126,11 +133,34 @@ impl Model {
         if !self.can_continue() {
             return;
         }
+        self.page_start = self.rows.len();
+        self.update_limit();
+        self.resume_paused();
+    }
+
+    pub fn set_page_size(&mut self, page_size: usize) {
+        self.page_size = page_size;
+        self.update_limit();
+        if self.can_continue() && self.rows.len() < self.limit {
+            self.resume_paused();
+        }
+    }
+
+    fn update_limit(&mut self) {
+        self.limit = if self.page_size == 0 {
+            usize::MAX
+        } else {
+            self.page_start
+                .saturating_add(self.page_size)
+                .max(self.rows.len())
+        };
+    }
+
+    fn resume_paused(&mut self) {
         let Phase::Paused(mut session, hit) = std::mem::replace(&mut self.phase, Phase::Finished)
         else {
             unreachable!()
         };
-        self.limit = self.limit.saturating_add(self.page_size);
         self.rows.append(vec![hit]);
         session.set_paused(false);
         self.phase = Phase::Running(session);
@@ -154,8 +184,8 @@ impl Model {
             return false;
         };
         let mut batch = Vec::new();
-        // Stop only when there is evidence of another page. Exactly 10,000
-        // results must finish without an empty Continue action.
+        // Stop only when there is evidence of another page. An exact boundary
+        // must finish without an empty Continue action.
         let available = self.limit - self.rows.len();
         let mut extra = None;
         let mut terminal = None;

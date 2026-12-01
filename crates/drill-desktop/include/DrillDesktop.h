@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "../../drill-query/ffi/DrillHighlight.h"
+#define DRILL_DEFAULT_PAGE_SIZE 10000u
 #ifdef _WIN32
 typedef uint16_t DrillPathChar;
 #else
@@ -37,6 +38,8 @@ void drill_query(DrillModel *, const char *utf8, bool apps);
 DrillState drill_tick(DrillModel *);
 void drill_stop(DrillModel *);
 void drill_continue(DrillModel *);
+/* Set the live result page size. A limit of 0 disables paging. */
+void drill_model_set_page_size(DrillModel *, uint32_t limit);
 void drill_sort(DrillModel *, unsigned column);
 void drill_select(DrillModel *, uint64_t id); /* 0 clears selection */
 uint64_t drill_row_id(const DrillModel *, size_t index); /* 0 if absent */

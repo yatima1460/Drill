@@ -109,6 +109,11 @@ extern "C" fn drill_continue(model: &mut Model) {
 }
 
 #[no_mangle]
+extern "C" fn drill_model_set_page_size(model: &mut Model, limit: u32) {
+    model.set_page_size(limit as usize);
+}
+
+#[no_mangle]
 extern "C" fn drill_sort(model: &mut Model, column: c_uint) {
     let column = match column {
         0 => Column::Name,
