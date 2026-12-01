@@ -91,7 +91,7 @@ final class DrillDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(open(_:)): return model.selection != nil
+        case #selector(open(_:)): return model.canOpenSelection
         case #selector(stop(_:)): return model.canStop
         case #selector(resume(_:)): return model.canContinue
         case #selector(changeResultsView(_:)):

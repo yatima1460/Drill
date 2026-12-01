@@ -91,16 +91,20 @@ struct ResultArtwork: View {
     }
 }
 
+func resultDisplayName(_ name: String, isDirectory: Bool, showingAppExtensions: Bool) -> String {
+    let bytes = name.utf8
+    guard isDirectory, !showingAppExtensions, bytes.count > 4,
+          bytes.suffix(4).elementsEqual(".app".utf8, by: { byte, expected in
+              let lowercased = (0x41...0x5a).contains(byte) ? byte + 0x20 : byte
+              return lowercased == expected
+          })
+    else { return name }
+    return String(decoding: bytes.dropLast(4), as: UTF8.self)
+}
+
 extension SearchRow {
     func displayName(showingAppExtensions: Bool) -> String {
-        let bytes = name.utf8
-        guard isDirectory, !showingAppExtensions, bytes.count > 4,
-              bytes.suffix(4).elementsEqual(".app".utf8, by: { byte, expected in
-                  let lowercased = (0x41...0x5a).contains(byte) ? byte + 0x20 : byte
-                  return lowercased == expected
-              })
-        else { return name }
-        return String(decoding: bytes.dropLast(4), as: UTF8.self)
+        resultDisplayName(name, isDirectory: isDirectory, showingAppExtensions: showingAppExtensions)
     }
 
     func hasSameIcon(as other: Self) -> Bool {

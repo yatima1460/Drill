@@ -134,6 +134,12 @@ final class SearchModel: ObservableObject {
     @Published var mode = SearchMode.files { didSet { if oldValue != mode { replaceSearch() } } }
     @Published var resultsView = ResultsViewMode.table
     @Published var selection: Data?
+    var treeActionableSelection: Data?
+
+    var canOpenSelection: Bool {
+        guard let selection else { return false }
+        return resultsView != .tree || treeActionableSelection == selection
+    }
     // Publish the revision so the subject does not retain the old array during each append.
     private(set) var rows: [SearchRow] = [] { didSet { rowsRevision &+= 1 } }
     @Published private(set) var rowsRevision: UInt = 0
@@ -210,7 +216,8 @@ final class SearchModel: ObservableObject {
     func open(row: SearchRow) { openURL(row.url) }
 
     func openSelection() {
-        if let selection, let row = rows.first(where: { $0.path == selection }) { open(row: row) }
+        guard canOpenSelection, let selection, let row = rows.first(where: { $0.path == selection }) else { return }
+        open(row: row)
     }
 
     func moveSelection(by offset: Int) {

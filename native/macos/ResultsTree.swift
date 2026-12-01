@@ -44,7 +44,6 @@ final class TreeDisclosure {
 
 private final class NativeResultsTree: NSOutlineView {
     var input: ResultInput?
-    var firstResultRow: () -> Int? = { nil }
 
     private func result(at row: Int) -> SearchRow? {
         guard row >= 0 else { return nil }
@@ -68,7 +67,7 @@ private final class NativeResultsTree: NSOutlineView {
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
         case 36, 76: input?.open(result(at: selectedRow))
-        case 126 where selectedRow == firstResultRow():
+        case 126 where selectedRow == 0:
             deselectAll(nil)
             window?.makeFirstResponder(window?.initialFirstResponder)
         default: super.keyDown(with: event)
@@ -88,6 +87,7 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
     private var nextArrival = 0
     private var presentation: ResultPresentation?
     private var applying = false
+    private var focusedAncestor: Data?
 
     init(model: SearchModel, input: ResultInput, defaults: UserDefaults, disclosure: TreeDisclosure) {
         self.model = model
@@ -108,9 +108,6 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         outline.setAccessibilityLabel("Search results")
         outline.setAccessibilityIdentifier("search-results")
         outline.input = input
-        outline.firstResultRow = { [weak self] in
-            self?.resultRow(startingAt: 0, step: 1)
-        }
         outline.dataSource = self
         outline.delegate = self
     }
@@ -148,6 +145,7 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         roots.removeAll()
         nextArrival = 0
         for row in model.rows { _ = insert(row, intoOutline: false) }
+        if let focusedAncestor, nodes[focusedAncestor] == nil { self.focusedAncestor = nil }
         outline.reloadData()
         expand(roots)
         restoreSelection()
@@ -264,35 +262,38 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         }
     }
 
+    private func visibleFocus() -> ResultTreeNode? {
+        let focusedBranch = focusedAncestor.flatMap { nodes[$0] }.flatMap { $0.result == nil ? $0 : nil }
+        let selectedResult = model.selection.flatMap { nodes[$0] }
+        var target = focusedBranch ?? selectedResult
+        while let node = target, !node.isVisible { target = node.parent }
+        // A collapsed ancestor can take keyboard focus. If a parent also
+        // matched, leave it unselected until the user chooses it explicitly.
+        if target?.result != nil, target !== selectedResult { return nil }
+        return target
+    }
+
     private func restoreSelection() {
+        let target = visibleFocus()
+        model.treeActionableSelection = target?.result?.path
         let current = outline.selectedRow
-        if current >= 0, let result = (outline.item(atRow: current) as? ResultTreeNode)?.result,
-           result.path == model.selection { return }
-        let selected = model.selection.flatMap { nodes[$0] }.flatMap { $0.isVisible ? outline.row(forItem: $0) : nil } ?? -1
-        guard selected != current else { return }
-        if selected >= 0 {
-            outline.selectRowIndexes(IndexSet(integer: selected), byExtendingSelection: false)
-            outline.scrollRowToVisible(selected)
-        } else {
+        if current >= 0, let selected = outline.item(atRow: current) as? ResultTreeNode, selected === target { return }
+        let next = target.map { outline.row(forItem: $0) } ?? -1
+        if next >= 0 {
+            outline.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
+            outline.scrollRowToVisible(next)
+        } else if current >= 0 {
             outline.deselectAll(nil)
         }
     }
 
-    private func resultRow(startingAt start: Int, step: Int) -> Int? {
-        var row = start
-        while row >= 0 && row < outline.numberOfRows {
-            if (outline.item(atRow: row) as? ResultTreeNode)?.result != nil { return row }
-            row += step
-        }
-        return nil
-    }
-
     func moveSelection(by offset: Int) {
-        let current = model.selection.flatMap { nodes[$0] }.map { outline.row(forItem: $0) } ?? -1
-        if let row = resultRow(startingAt: current + offset, step: offset) {
-            model.selection = (outline.item(atRow: row) as? ResultTreeNode)?.result?.path
-        } else if offset < 0 {
-            model.selection = nil
+        let row = max(-1, min(outline.numberOfRows - 1, outline.selectedRow + offset))
+        if row >= 0 {
+            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            outline.scrollRowToVisible(row)
+        } else {
+            outline.deselectAll(nil)
         }
     }
 
@@ -303,13 +304,14 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { children(of: item).count }
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { children(of: item)[index] }
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { !children(of: item).isEmpty }
-    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool { (item as? ResultTreeNode)?.result != nil }
 
     private func display(_ node: ResultTreeNode, in cell: ResultCell) {
         if let result = node.result {
             cell.display(result, presentation: presentation)
         } else {
-            cell.displayAncestor(name: node.name, path: String(decoding: node.path, as: UTF8.self))
+            let name = resultDisplayName(node.name, isDirectory: true,
+                                         showingAppExtensions: presentation?.appearance.showAppExtensions ?? false)
+            cell.displayAncestor(name: name, path: String(decoding: node.path, as: UTF8.self))
         }
     }
 
@@ -324,12 +326,13 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !applying else { return }
-        let selected = outline.selectedRow
-        if selected >= 0 {
-            model.selection = (outline.item(atRow: selected) as? ResultTreeNode)?.result?.path
-        } else if let path = model.selection, nodes[path]?.isVisible == true {
-            // AppKit may send the deselection after the collapse notification.
-            // If the item became hidden, retain its path until it is visible again.
+        let row = outline.selectedRow
+        let node = row >= 0 ? outline.item(atRow: row) as? ResultTreeNode : nil
+        focusedAncestor = node?.result == nil ? node?.path : nil
+        model.treeActionableSelection = node?.result?.path
+        if let result = node?.result {
+            model.selection = result.path
+        } else if node == nil, let path = model.selection, nodes[path]?.isVisible == true {
             model.selection = nil
         }
     }
@@ -355,6 +358,12 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         disclosure.collapsed.remove(node.path)
         applying = true
         expand(node.children)
+        if focusedAncestor == node.path, let path = model.selection, let selected = nodes[path], selected.isVisible {
+            // Reopening the branch can restore its remembered file selection.
+            var parent = selected.parent
+            while let branch = parent, branch !== node { parent = branch.parent }
+            if parent != nil { focusedAncestor = nil }
+        }
         restoreSelection()
         applying = false
     }

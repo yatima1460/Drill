@@ -111,13 +111,29 @@ func exerciseResultViews() throws {
     guard let initialTree = tree(), let ancestor = initialTree.item(atRow: 0) else {
         throw WindowFailure("Missing Tree items")
     }
-    try require(initialTree.delegate?.outlineView?(initialTree, shouldSelectItem: ancestor) == false,
-                "A synthetic ancestor should only disclose children")
+    guard window.makeFirstResponder(initialTree) else { throw WindowFailure("Could not focus Tree") }
+    let right = String(UnicodeScalar(NSRightArrowFunctionKey)!)
+    let left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+    let up = String(UnicodeScalar(NSUpArrowFunctionKey)!)
     let replacementBranches = (0..<initialTree.numberOfRows).filter { label(initialTree, $0)?.stringValue == "\u{fffd}" }
     try require(replacementBranches.count == 2, "Lossy display names must not merge distinct raw directory paths")
     initialTree.collapseItem(ancestor)
-    try require(initialTree.numberOfRows == 1 && model.selection == app.path,
-                "Collapsing an ancestor should preserve the hidden result selection")
+    try require(initialTree.numberOfRows == 1 && initialTree.selectedRow == 0
+                && model.selection == app.path && !model.canOpenSelection,
+                "The collapsed ancestor should take focus without exposing a hidden file action")
+    try driver.key("\r", code: 36)
+    model.openSelection()
+    try require(opened == [app.url], "Return and Open Selection should do nothing on a synthetic ancestor")
+    try driver.key(right, code: 124)
+    try require(initialTree.numberOfRows == 8 && model.selection == app.path && model.canOpenSelection
+                && label(initialTree, initialTree.selectedRow)?.stringValue == "Café",
+                "Right arrow should reopen a collapsed root and restore the remembered file")
+    try driver.key(up, code: 126)
+    try require(initialTree.selectedRow == 0 && !model.canOpenSelection && model.selection == app.path,
+                "Up arrow should move keyboard focus to a synthetic ancestor")
+    try driver.key(left, code: 123)
+    try require(initialTree.numberOfRows == 1 && initialTree.selectedRow == 0 && !model.canOpenSelection,
+                "Left arrow should collapse the selected ancestor")
     model.resultsView = .table
     try driver.wait("Switching out of Tree should preserve sorting and selection") {
         table()?.numberOfColumns == 4 && model.sort == sort && model.selection == app.path
@@ -131,7 +147,9 @@ func exerciseResultViews() throws {
     guard let resumedTree = tree(), let root = resumedTree.item(atRow: 0) else {
         throw WindowFailure("Missing resumed Tree")
     }
-    resumedTree.expandItem(root)
+    try require(window.makeFirstResponder(resumedTree) && resumedTree.selectedRow == 0,
+                "The collapsed branch should remain reachable after returning to Tree")
+    try driver.key(right, code: 124)
     try driver.wait("Expanding a branch should restore its selected result") {
         resumedTree.numberOfRows == 9 && model.selection == app.path
             && label(resumedTree, resumedTree.selectedRow)?.stringValue == "Café"
@@ -140,11 +158,27 @@ func exerciseResultViews() throws {
     // A sorted stream can add rows to an existing branch and move that branch
     // earlier when its earliest result changes.
     let laterMatch = sample("Café zzz.app", directory: false, parent: Data([0xfe, 0x2f]))
-    model.append([laterMatch, sample("Café a.app", directory: true, parent: Data("new folder/".utf8))])
+    model.append([laterMatch, sample("Café a.app", directory: true, parent: Data("Navigation.ApP/".utf8))])
     try driver.wait("Tree should insert new branches and reposition existing ones in matching order") {
         resumedTree.numberOfRows == 12 && label(resumedTree, 2)?.stringValue == "\u{fffd}"
             && label(resumedTree, 3)?.stringValue == laterMatch.name
             && label(resumedTree, resumedTree.selectedRow)?.stringValue == "Café"
+    }
+
+    func branchLabel(_ name: String) -> NSTextField? {
+        (0..<resumedTree.numberOfRows).lazy.compactMap { label(resumedTree, $0) }
+            .first { $0.stringValue == name }
+    }
+    let bundlePath = String(decoding: prefix + Data("Navigation.ApP".utf8), as: UTF8.self)
+    try require(branchLabel("Navigation")?.toolTip == bundlePath,
+                "Synthetic app directory should hide its suffix and keep its full path")
+    defaults.set(true, forKey: InterfacePreferences.appExtensionsKey)
+    try driver.wait("Show .app extensions should redraw synthetic folder names") {
+        branchLabel("Navigation.ApP")?.toolTip == bundlePath
+    }
+    defaults.set(false, forKey: InterfacePreferences.appExtensionsKey)
+    try driver.wait("Synthetic app directory suffix should hide again") {
+        branchLabel("Navigation")?.toolTip == bundlePath
     }
 
     resumedTree.collapseItem(root)
@@ -163,6 +197,21 @@ func exerciseResultViews() throws {
         tree() === resumedTree && resumedTree.numberOfRows == 2 && label(resumedTree, 1)?.stringValue == "Café"
             && emphasized(label(resumedTree, 1), at: 0)
     }
+
+    guard let newRoot = resumedTree.item(atRow: 0) else { throw WindowFailure("Missing new Tree root") }
+    resumedTree.collapseItem(newRoot)
+    try require(resumedTree.numberOfRows == 1 && resumedTree.selectedRow == -1 && model.selection == nil,
+                "A fresh collapsed branch should have no remembered selection")
+    let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+    try driver.key(down, code: 125)
+    try require(resumedTree.selectedRow == 0 && !model.canOpenSelection,
+                "Down arrow should focus the sole ancestor even without a remembered file")
+    try driver.key(right, code: 124)
+    try require(resumedTree.numberOfRows == 2 && model.selection == nil && !model.canOpenSelection,
+                "Right arrow should disclose results without choosing a file")
+    try driver.key(down, code: 125)
+    try require(model.selection == app.path && model.canOpenSelection,
+                "Down arrow should pick the disclosed file for actions")
 
     // One supplementary character before a normalized literal occupies two UTF-16 units.
     let sampleText = ResultNameHighlight(query: "regex:café", apps: false)
