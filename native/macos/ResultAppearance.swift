@@ -51,8 +51,7 @@ final class ResultNameHighlight {
             let end = bytes.index(start, offsetBy: min(span.upperBound, count) - span.lowerBound)
             position += String(decoding: bytes[previous..<start], as: UTF8.self).utf16.count
             let length = String(decoding: bytes[start..<end], as: UTF8.self).utf16.count
-            text.addAttributes([.font: emphasis, .underlineStyle: NSUnderlineStyle.single.rawValue],
-                               range: NSRange(location: position, length: length))
+            text.addAttribute(.font, value: emphasis, range: NSRange(location: position, length: length))
             previous = end
             position += length
         }

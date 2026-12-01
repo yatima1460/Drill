@@ -43,9 +43,13 @@ func exerciseResultViews() throws {
         guard let table, row >= 0, row < table.numberOfRows else { return nil }
         return (table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTableCellView)?.textField
     }
+    func emphasized(_ text: NSAttributedString?, at index: Int) -> Bool {
+        guard let text, index < text.length,
+              let font = text.attribute(.font, at: index, effectiveRange: nil) as? NSFont else { return false }
+        return font.fontDescriptor.symbolicTraits.contains(.bold)
+    }
     func emphasized(_ field: NSTextField?, at index: Int) -> Bool {
-        guard let text = field?.attributedStringValue, index < text.length else { return false }
-        return text.attribute(.underlineStyle, at: index, effectiveRange: nil) != nil
+        emphasized(field?.attributedStringValue, at: index)
     }
     func isMonospaced(_ field: NSTextField?) -> Bool {
         field?.font?.fontDescriptor.symbolicTraits.contains(.monoSpace) == true
@@ -139,7 +143,6 @@ func exerciseResultViews() throws {
     // One supplementary character before a normalized literal occupies two UTF-16 units.
     let sampleText = ResultNameHighlight(query: "regex:café", apps: false)
         .text(for: "🌻café", displayedName: "🌻café", font: .systemFont(ofSize: 13))
-    try require(sampleText.attribute(.underlineStyle, at: 1, effectiveRange: nil) == nil
-                && sampleText.attribute(.underlineStyle, at: 2, effectiveRange: nil) != nil,
+    try require(!emphasized(sampleText, at: 1) && emphasized(sampleText, at: 2),
                 "Filename match offsets should address the correct UTF-16 character")
 }
