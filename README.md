@@ -66,7 +66,7 @@ Open **Settings → AI** and turn on **Enable MCP server**. In a local client th
 
 On Windows, use the full path to `Drill.exe`. On Linux, use the installed `drill` executable or the full path to the AppImage. The client can start Drill with its desktop window closed.
 
-The `search` tool uses Drill's normal search locations and accepts a query, a `files` or `apps` mode, and a result limit. It returns names, paths, and whether each result is a directory. The server is off by default. Turning it off in **Settings → AI** revokes future searches and cancels an active search.
+The `search` tool accepts a query, a `files` or `apps` mode, and a result limit. It uses Drill's default search locations and returns names, paths, and whether each result is a directory. The server skips Photos library contents on macOS and uses its own search session. It is off by default. Turning it off in **Settings → AI** revokes future searches and cancels an active search.
 
 ## What happened to the old code?
 

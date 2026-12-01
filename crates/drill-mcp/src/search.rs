@@ -408,14 +408,16 @@ mod tests {
 
     #[test]
     fn cancellation_interrupts_waiting_for_startup() {
+        let criteria = request("notes", SearchMode::Files, 20);
+        let deadline = Instant::now() + Duration::from_secs(5);
         let external_cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = external_cancel.clone();
         let (release, blocked) = mpsc::channel::<()>();
         let (done, finished) = mpsc::channel();
         let result = run_with(
-            request("notes", SearchMode::Files, 20),
+            criteria,
             &external_cancel,
-            Instant::now() + Duration::from_secs(5),
+            deadline,
             &Mutex::default(),
             move |_, cancel| {
                 worker_cancel.store(true, Ordering::Relaxed);

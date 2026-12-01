@@ -66,7 +66,10 @@ fn modern_discovery_and_metadata_are_independent_of_initialization() {
         &mut protocol,
         request("discover", "server/discover", modern_meta(MODERN)),
     ));
-    assert_eq!(discovery["result"]["supportedVersions"], json!([MODERN]));
+    assert_eq!(
+        discovery["result"]["supportedVersions"],
+        json!([MODERN, LEGACY])
+    );
     assert_eq!(discovery["result"]["capabilities"]["tools"], json!({}));
     let ping = response(receive(
         &mut protocol,
@@ -82,7 +85,10 @@ fn modern_discovery_and_metadata_are_independent_of_initialization() {
         request("old", "tools/list", modern_meta("2030-01-01")),
     ));
     assert_eq!(unsupported["error"]["code"], -32022);
-    assert_eq!(unsupported["error"]["data"]["supported"], json!([MODERN]));
+    assert_eq!(
+        unsupported["error"]["data"]["supported"],
+        json!([MODERN, LEGACY])
+    );
     let missing = response(receive(
         &mut protocol,
         request(
@@ -146,10 +152,9 @@ fn search_accepts_only_bounded_arguments() {
 #[test]
 fn invalid_messages_and_notifications_do_not_start_searches() {
     let mut protocol = Protocol::default();
-    assert_eq!(
-        response(protocol.receive(b"not JSON", None))["error"]["code"],
-        -32700
-    );
+    let parse_error = response(protocol.receive(b"not JSON", None));
+    assert_eq!(parse_error["error"]["code"], -32700);
+    assert!(parse_error.get("id").is_none());
     assert_eq!(
         response(protocol.receive(b"[]", None))["error"]["code"],
         -32600
@@ -159,6 +164,10 @@ fn invalid_messages_and_notifications_do_not_start_searches() {
             ["error"]["code"],
         -32600
     );
+    let invalid_envelope =
+        response(protocol.receive(br#"{"jsonrpc":"1.0","id":"known","method":"ping"}"#, None));
+    assert_eq!(invalid_envelope["error"]["code"], -32600);
+    assert_eq!(invalid_envelope["id"], "known");
     assert!(matches!(
         protocol.receive(br#"{"jsonrpc":"2.0","method":"tools/call"}"#, None),
         Action::Ignore

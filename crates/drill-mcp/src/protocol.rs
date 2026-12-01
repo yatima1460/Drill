@@ -8,6 +8,7 @@ const DEFAULT_LIMIT: usize = 20;
 const MAX_LIMIT: usize = 100;
 const LEGACY: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
+const SUPPORTED: [&str; 2] = [MODERN, LEGACY];
 const PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 
@@ -82,25 +83,26 @@ impl Protocol {
         let Ok(message) = serde_json::from_slice::<Value>(line) else {
             return Action::Respond(error(Value::Null, -32700, "Parse error"));
         };
+        let id = message.get("id");
+        if active_id.is_some() && id == active_id {
+            // A second reply with this ID could be mistaken for the pending search result.
+            return Action::Ignore;
+        }
         if message["jsonrpc"] != "2.0" {
-            return Action::Respond(error(Value::Null, -32600, "Invalid request"));
+            return Action::Respond(error(message["id"].clone(), -32600, "Invalid request"));
         }
         let Some(method) = message["method"].as_str() else {
             if message.get("result").is_some() || message.get("error").is_some() {
                 return Action::Ignore;
             }
-            return Action::Respond(error(Value::Null, -32600, "Invalid request"));
+            return Action::Respond(error(message["id"].clone(), -32600, "Invalid request"));
         };
         let params = message.get("params");
-        let Some(id) = message.get("id") else {
+        let Some(id) = id else {
             return self.notification(method, params);
         };
         if !is_request_id(id) {
             return Action::Respond(error(Value::Null, -32600, "Invalid request ID"));
-        }
-        if active_id == Some(id) {
-            // A second reply with this ID could be mistaken for the pending search result.
-            return Action::Ignore;
         }
         if params.is_some_and(|params| !params.is_object()) {
             return Action::Respond(error(id.clone(), -32602, "Expected a params object"));
@@ -130,7 +132,7 @@ impl Protocol {
         };
         match method {
             "server/discover" => Action::Respond(request.complete(json!({
-                "supportedVersions": [MODERN],
+                "supportedVersions": SUPPORTED,
                 "capabilities": {"tools": {}}
             }))),
             "ping" => Action::Respond(request.complete(json!({}))),
@@ -206,7 +208,7 @@ fn validate_modern_meta(id: &Value, meta: &Value) -> Option<Value> {
             "error": {
                 "code": -32022,
                 "message": "Unsupported protocol version",
-                "data": {"supported": [MODERN], "requested": version}
+                "data": {"supported": SUPPORTED, "requested": version}
             }
         }));
     }
@@ -221,7 +223,11 @@ fn validate_modern_meta(id: &Value, meta: &Value) -> Option<Value> {
 }
 
 pub(super) fn error(id: Value, code: i32, message: &str) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+    let mut response = json!({"jsonrpc": "2.0", "error": {"code": code, "message": message}});
+    if is_request_id(&id) {
+        response["id"] = id;
+    }
+    response
 }
 
 fn search_tool() -> Value {
