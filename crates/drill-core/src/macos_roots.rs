@@ -4,6 +4,16 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(super) fn automatic_search_home(cancel: &AtomicBool) -> Option<(PathBuf, MusicExclusion)> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    // On macOS, home_dir falls back to the account record if HOME is unset or empty.
+    let home = std::env::home_dir().filter(|home| home.is_absolute())?;
+    let exclusion = MusicExclusion::for_home(&home)?;
+    Some((home, exclusion))
+}
+
 // The home directory has the same identity through macOS's Data-volume
 // firmlink and its ordinary path. Identify the parent without probing Music.
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -15,7 +25,7 @@ pub(super) struct MusicExclusion {
 impl MusicExclusion {
     pub(super) fn for_home(home: &Path) -> Option<Self> {
         let metadata = fs::metadata(home).ok()?;
-        Some(Self {
+        metadata.is_dir().then(|| Self {
             device: metadata.dev(),
             inode: metadata.ino(),
         })

@@ -33,6 +33,7 @@ pub fn default_roots() -> Vec<PathBuf> {
     default_roots_with_cancel(&AtomicBool::new(false))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn search_home() -> PathBuf {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
@@ -41,27 +42,24 @@ fn search_home() -> PathBuf {
 
 /// Discovers platform roots, checking cancellation between filesystem operations.
 pub fn default_roots_with_cancel(cancel: &AtomicBool) -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let Some((home, exclusion)) = macos_roots::automatic_search_home(cancel) else {
+        return Vec::new();
+    };
+    #[cfg(not(target_os = "macos"))]
     let home = search_home();
     discover_roots(
         cancel,
         &home,
         #[cfg(target_os = "macos")]
-        music_exclusion(&home, cancel),
+        exclusion,
     )
-}
-
-#[cfg(target_os = "macos")]
-fn music_exclusion(home: &Path, cancel: &AtomicBool) -> Option<MusicExclusion> {
-    if cancel.load(Ordering::Relaxed) {
-        return None;
-    }
-    MusicExclusion::for_home(home)
 }
 
 fn discover_roots(
     cancel: &AtomicBool,
     home: &Path,
-    #[cfg(target_os = "macos")] exclusion: Option<MusicExclusion>,
+    #[cfg(target_os = "macos")] exclusion: MusicExclusion,
 ) -> Vec<PathBuf> {
     let config = if cfg!(target_os = "windows") {
         include_str!("../../../src/assets/roots_windows.txt")
@@ -83,13 +81,10 @@ fn discover_config_roots(
     config: &str,
     cancel: &AtomicBool,
     home: &Path,
-    #[cfg(target_os = "macos")] exclusion: Option<MusicExclusion>,
+    #[cfg(target_os = "macos")] exclusion: MusicExclusion,
 ) -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
-    let candidate_is_dir = |path: &Path| match exclusion {
-        Some(exclusion) => exclusion.resolve_directory(path, cancel).is_some(),
-        None => path.is_dir(),
-    };
+    let candidate_is_dir = |path: &Path| exclusion.resolve_directory(path, cancel).is_some();
     #[cfg(not(target_os = "macos"))]
     let candidate_is_dir = Path::is_dir;
 
@@ -133,13 +128,8 @@ fn discover_config_roots(
                         .to_string_lossy()
                 };
                 #[cfg(target_os = "macos")]
-                let resolved_parent = if let Some(exclusion) = exclusion {
-                    let Some(resolved) = exclusion.resolve_directory(parent, cancel) else {
-                        continue;
-                    };
-                    resolved
-                } else {
-                    parent.to_owned()
+                let Some(resolved_parent) = exclusion.resolve_directory(parent, cancel) else {
+                    continue;
                 };
                 #[cfg(target_os = "macos")]
                 let entries = fs::read_dir(resolved_parent);
@@ -696,9 +686,12 @@ impl Search {
         startup_cancel: Arc<AtomicBool>,
         filter: FileFilter,
     ) -> Self {
-        let home = search_home();
         #[cfg(target_os = "macos")]
-        let exclusion = music_exclusion(&home, &startup_cancel);
+        let Some((home, exclusion)) = macos_roots::automatic_search_home(&startup_cancel) else {
+            return Self::start_filtered(query, additional_roots, startup_cancel, filter);
+        };
+        #[cfg(not(target_os = "macos"))]
+        let home = search_home();
         let defaults = discover_roots(
             &startup_cancel,
             &home,
@@ -708,8 +701,7 @@ impl Search {
         let config = SearchConfig::from_env();
         #[cfg(target_os = "macos")]
         let config = SearchConfig {
-            implicit_music_exclusion: exclusion
-                .map(|exclusion| (additional_roots.len(), exclusion)),
+            implicit_music_exclusion: Some((additional_roots.len(), exclusion)),
             ..config
         };
         // Queue user-selected roots first so an overlapping default root
@@ -1065,6 +1057,66 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn macos_automatic_home_uses_the_account_and_requires_a_directory() {
+        const CASE: &str = "DRILL_TEST_MACOS_AUTOMATIC_HOME";
+        match std::env::var(CASE).as_deref() {
+            Ok("account") => {
+                let cancel = AtomicBool::new(false);
+                let (home, _) = macos_roots::automatic_search_home(&cancel).unwrap();
+                assert!(home.is_absolute());
+                assert!(home.is_dir());
+            }
+            Ok("invalid") => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                assert!(macos_roots::automatic_search_home(&cancel).is_none());
+                assert!(default_roots_with_cancel(&cancel).is_empty());
+
+                let directory = private_temp_dir();
+                fs::write(directory.path().join("explicit-marker"), []).unwrap();
+                let search = Search::start_default_filtered(
+                    SearchQuery::parse("explicit-marker"),
+                    vec![directory.path().to_owned()],
+                    cancel,
+                    FileFilter::All,
+                );
+                assert_eq!(collect_names(&search), ["explicit-marker"]);
+            }
+            _ => {
+                let directory = private_temp_dir();
+                let file = directory.path().join("file");
+                fs::write(&file, []).unwrap();
+                let missing = directory.path().join("missing");
+                for (case, home) in [
+                    ("account", None),
+                    ("account", Some(Path::new(""))),
+                    ("invalid", Some(Path::new("."))),
+                    ("invalid", Some(missing.as_path())),
+                    ("invalid", Some(file.as_path())),
+                ] {
+                    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+                    child
+                        .args([
+                            "--exact",
+                            "tests::macos_automatic_home_uses_the_account_and_requires_a_directory",
+                        ])
+                        .env(CASE, case)
+                        .env_remove("HOME");
+                    if let Some(home) = home {
+                        child.env("HOME", home);
+                    }
+                    let result = child.output().unwrap();
+                    assert!(
+                        result.status.success(),
+                        "{}",
+                        String::from_utf8_lossy(&result.stdout)
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn macos_default_roots_do_not_probe_music_directly() {
         let roots = include_str!("../../../src/assets/roots_mac.txt");
         assert!(!roots
@@ -1095,7 +1147,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let exclusion = MusicExclusion::for_home(&home).unwrap();
         let config = format!("~/Documents\n~/Documents/*\n{}/*", volumes.display());
-        let roots = discover_config_roots(&config, &cancel, &home, Some(exclusion));
+        let roots = discover_config_roots(&config, &cancel, &home, exclusion);
         assert_eq!(roots, [volumes.join("ProjectMusic")]);
 
         let start = |roots, explicit_roots| {
