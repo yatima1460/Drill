@@ -895,6 +895,26 @@ mod tests {
         assert!(black_hole > hidden);
     }
 
+    fn collect_priority_fixture_names(root: &Path, search_roots: &[&str]) -> Vec<String> {
+        let ctx = Arc::new(priority::PriorityContext::with_policy(
+            Some(root),
+            &[],
+            priority::PlatformPolicy::current(),
+        ));
+        collect_names(&Search::start_with_config(
+            SearchQuery::parse("needle"),
+            search_roots.iter().map(|path| root.join(path)).collect(),
+            Arc::new(AtomicBool::new(false)),
+            FileFilter::All,
+            None,
+            SearchConfig {
+                priority_context: ctx,
+                worker_count: 1,
+                is_external_mount: mount::is_external_mount,
+            },
+        ))
+    }
+
     #[test]
     fn search_threads_root_and_inherited_child_tiers_into_visit_order() {
         let directory = private_temp_dir();
@@ -916,23 +936,7 @@ mod tests {
         ] {
             fs::write(root.join(file), "x").unwrap();
         }
-        let ctx = Arc::new(priority::PriorityContext::with_policy(
-            Some(root),
-            &[],
-            priority::PlatformPolicy::current(),
-        ));
-        let names = collect_names(&Search::start_with_config(
-            SearchQuery::parse("needle"),
-            vec![root.join("Desktop"), root.join("projects")],
-            Arc::new(AtomicBool::new(false)),
-            FileFilter::All,
-            None,
-            SearchConfig {
-                priority_context: ctx,
-                worker_count: 1,
-                is_external_mount: mount::is_external_mount,
-            },
-        ));
+        let names = collect_priority_fixture_names(root, &["Desktop", "projects"]);
         assert_eq!(
             names,
             vec![
@@ -958,29 +962,11 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "x").unwrap();
         }
-        let search = Search::start_with_config(
-            SearchQuery::parse("needle"),
-            vec![
-                root.join("projects/work/shared/notes"),
-                root.join("node_modules/../Documents"),
-            ],
-            Arc::new(AtomicBool::new(false)),
-            FileFilter::All,
-            None,
-            SearchConfig {
-                priority_context: Arc::new(priority::PriorityContext::with_policy(
-                    Some(root),
-                    &[],
-                    priority::PlatformPolicy::current(),
-                )),
-                worker_count: 1,
-                is_external_mount: mount::is_external_mount,
-            },
+        let names = collect_priority_fixture_names(
+            root,
+            &["projects/work/shared/notes", "node_modules/../Documents"],
         );
-        assert_eq!(
-            collect_names(&search),
-            ["needle-documents.txt", "needle-projects.txt"]
-        );
+        assert_eq!(names, ["needle-documents.txt", "needle-projects.txt"]);
     }
 
     #[cfg(unix)]
@@ -1005,29 +991,12 @@ mod tests {
         ] {
             std::os::unix::fs::symlink(target, root.join(link)).unwrap();
         }
-        let search = Search::start_with_config(
-            SearchQuery::parse("needle"),
-            vec![
-                root.join("dependency"),
-                root.join("projects/visible"),
-                root.join("Desktop"),
-                root.join("tooling"),
-            ],
-            Arc::new(AtomicBool::new(false)),
-            FileFilter::All,
-            None,
-            SearchConfig {
-                priority_context: Arc::new(priority::PriorityContext::with_policy(
-                    Some(root),
-                    &[],
-                    priority::PlatformPolicy::current(),
-                )),
-                worker_count: 1,
-                is_external_mount: mount::is_external_mount,
-            },
+        let names = collect_priority_fixture_names(
+            root,
+            &["dependency", "projects/visible", "Desktop", "tooling"],
         );
         assert_eq!(
-            collect_names(&search),
+            names,
             [
                 "needle-curated.txt",
                 "needle-projects.txt",
