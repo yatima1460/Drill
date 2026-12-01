@@ -77,9 +77,9 @@ const partialRelease = {
 };
 const unknown = ["Drill-windows-arm64.zip", "Drill-linux-arm64.AppImage", "Drill-linux-arm64.deb.sha256"];
 const extensionLabels = {
-  "macos-x86-64": [".dmg", "macOS Intel"],
-  "macos-arm64": [".dmg", "macOS Apple silicon"],
-  "windows-x86-64": [".zip", "Windows x86-64"],
+  "macos-x86-64": [".dmg", "macOS Intel", "apple-logo.svg"],
+  "macos-arm64": [".dmg", "macOS Apple silicon", "apple-logo.svg"],
+  "windows-x86-64": [".zip", "Windows x86-64", "windows-logo.svg"],
 };
 
 function checkAur(document, container) {
@@ -93,6 +93,22 @@ function checkAur(document, container) {
   assert.equal(link.querySelector("svg").getAttribute("aria-hidden"), "true");
 }
 
+function checkBrew(document, container) {
+  const selector = 'button[popovertarget="brew-commands"]';
+  assert.equal(document.querySelectorAll(selector).length, 1);
+  const button = container.querySelector(selector);
+  assert.equal(button.getAttribute("type"), "button");
+  assert.equal(button.textContent.trim(), "brew");
+  assert.equal(button.querySelector("img").getAttribute("src"), "homebrew-logo.svg");
+  assert.equal(button.querySelector("img").getAttribute("alt"), "");
+  assert.equal(document.querySelectorAll("#brew-commands").length, 1);
+  const commands = container.querySelector("section#brew-commands[popover]");
+  assert.equal(commands.querySelector("code").textContent, [
+    "brew tap yatima1460/drill https://github.com/yatima1460/Drill.git",
+    "brew install --cask yatima1460/drill/drill",
+  ].join("\n"));
+}
+
 function checkFallback(document) {
   const fallback = document.querySelector("#release-fallback");
   assert.equal(fallback.hidden, false);
@@ -100,6 +116,7 @@ function checkFallback(document) {
   assert.equal(document.querySelector("#download-table"), null);
   assert.equal(document.querySelector("#release-date a").getAttribute("href"), releases + "/latest");
   checkAur(document, fallback);
+  checkBrew(document, fallback);
 }
 
 checkFallback(parseHTML(localFile("index.html")).document);
@@ -162,19 +179,21 @@ async function checkRelease(expected, title) {
   assert.deepEqual(Array.from(table.querySelectorAll('th[scope="col"]'), th => th.textContent), ["Platform", "x86-64", "ARM64", "Packages"]);
   const rows = table.querySelectorAll("tbody tr");
   assert.deepEqual(Array.from(rows, row => row.children.length), [4, 4, 4]);
-  const packageCell = table.querySelector('[data-os="linux"] td:last-child');
-  checkAur(document, packageCell);
+  checkAur(document, table.querySelector('[data-os="linux"] td:last-child'));
+  checkBrew(document, table.querySelector('[data-os="macos"] td:last-child'));
   assert.match(table.querySelector('[data-os="macos"] th').textContent, /macOS 13 or later/);
   assert.doesNotMatch(table.textContent, /Your OS/);
-  const actualCells = table.querySelectorAll("td .download-cell:not(#linux-packages)");
+  const actualCells = table.querySelectorAll("td .download-cell:not(#linux-packages, #macos-packages)");
   assert.deepEqual(Array.from(actualCells, cell => cell.id), cells);
   for (const cell of actualCells) {
     const links = Array.from(cell.querySelectorAll("a"));
     assert.deepEqual(links.map(link => link.getAttribute("href")), (expected[cell.id] ?? []).map(name => `${releases}/download/test%2Fv1%26preview/${name}`), cell.id);
     if (!links.length) assert.equal(cell.textContent, "Unavailable", cell.id);
     if (links.length && extensionLabels[cell.id]) {
-      const [extension, platform] = extensionLabels[cell.id];
-      assert.equal(links[0].textContent, extension);
+      const [extension, platform, icon] = extensionLabels[cell.id];
+      assert.equal(links[0].textContent.trim(), extension);
+      assert.equal(links[0].querySelector("img").getAttribute("src"), icon);
+      assert.equal(links[0].querySelector("img").getAttribute("alt"), "");
       assert.equal(links[0].getAttribute("aria-label"), `Download ${platform} ${extension} (opens in a new tab)`);
     }
   }
