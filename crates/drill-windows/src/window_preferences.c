@@ -8,9 +8,11 @@
 #include <string.h>
 #include <wchar.h>
 
-enum { WIN_APPEARANCE, WIN_EXE_ICONS, WIN_APPIMAGE_ICONS, WIN_PREF_COUNT };
+enum { WIN_APPEARANCE, WIN_EXE_ICONS, WIN_APPIMAGE_ICONS, WIN_HIGHLIGHT, WIN_MONOSPACE, WIN_PREF_COUNT };
 static const WCHAR win_pref_key[] = L"Software\\Drill\\Interface";
-static const WCHAR *const win_pref_names[] = {L"Appearance", L"ShowExeIcons", L"ShowAppImageIcons"};
+static const WCHAR *const win_pref_names[] = {
+    L"Appearance", L"ShowExeIcons", L"ShowAppImageIcons", L"HighlightMatchingText", L"MonospacedMetadataColumns"
+};
 
 static WCHAR *win_known_file(REFKNOWNFOLDERID folder, const WCHAR *suffix) {
     WCHAR *base = NULL;
@@ -157,7 +159,8 @@ static bool win_read_legacy_placement(POINT *origin, SIZE *client_dip, bool *max
 }
 
 static void win_load_prefs(DWORD values[WIN_PREF_COUNT]) {
-    DWORD legacy[WIN_PREF_COUNT] = {MAXDWORD, MAXDWORD, MAXDWORD};
+    DWORD legacy[WIN_PREF_COUNT];
+    for (unsigned i = 0; i < WIN_PREF_COUNT; ++i) legacy[i] = MAXDWORD;
     bool loaded_legacy = false;
     for (unsigned i = 0; i < WIN_PREF_COUNT; ++i) {
         DWORD value;

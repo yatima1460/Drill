@@ -92,12 +92,15 @@ fn native_menu_routes_only_its_enabled_commands_and_restores_previous_menu() {
     assert_ne!(bar, previous);
     // SAFETY: A second installation on the same live window must preserve the first callback.
     assert!(unsafe { Menu::install(window.0, |_| panic!("duplicate menu dispatched")) }.is_none());
-    let search = submenu(bar, 2);
-    let settings = submenu(bar, 3);
-    let help = submenu(bar, 4);
+    let view = submenu(bar, 2);
+    // SAFETY: MF_BYPOSITION selects the first item in the live View submenu.
+    assert_ne!(unsafe { GetMenuState(view, 0, 0x0400) } & 0x0008, 0);
+    let search = submenu(bar, 3);
+    let settings = submenu(bar, 4);
+    let help = submenu(bar, 5);
 
     menu.set_enabled(false, false);
-    assert!(!enabled(search, 1) && !enabled(bar, 3));
+    assert!(!enabled(search, 1) && !enabled(bar, 4));
     select(&window, search, 1);
     select(&window, settings, 0);
     select(&window, search, 2); // Continue is disabled until a page can resume.
@@ -108,7 +111,7 @@ fn native_menu_routes_only_its_enabled_commands_and_restores_previous_menu() {
     assert!(commands.borrow().is_empty());
 
     menu.set_enabled(true, true);
-    assert!(enabled(search, 1) && enabled(bar, 3));
+    assert!(enabled(search, 1) && enabled(bar, 4));
     // SAFETY: The help popup has one native menu item at position zero.
     let syntax_id = unsafe { GetMenuItemID(help, 0) };
     assert_ne!(syntax_id, u32::MAX);
@@ -120,6 +123,7 @@ fn native_menu_routes_only_its_enabled_commands_and_restores_previous_menu() {
     select(&window, submenu(bar, 0), 0);
     select(&window, submenu(bar, 1), 2); // Separator has no command.
     select(&window, submenu(bar, 1), 5);
+    select(&window, view, 1);
     select(&window, search, 0);
     select(&window, search, 1);
     menu.set_command_enabled(Command::Continue, true);
@@ -133,6 +137,7 @@ fn native_menu_routes_only_its_enabled_commands_and_restores_previous_menu() {
             Command::Syntax,
             Command::OpenSelection,
             Command::Paste,
+            Command::Grid,
             Command::Find,
             Command::Stop,
             Command::Continue,
@@ -144,7 +149,7 @@ fn native_menu_routes_only_its_enabled_commands_and_restores_previous_menu() {
     // SAFETY: The hidden window remains live and resumes ownership of the original menu.
     assert_eq!(unsafe { GetMenu(hwnd) }, previous);
     select(&window, previous, 0);
-    assert_eq!(commands.borrow().len(), 8);
+    assert_eq!(commands.borrow().len(), 9);
 }
 
 #[test]
@@ -171,7 +176,7 @@ fn native_menu_can_outlive_its_window_or_be_dropped_inside_dispatch() {
     assert!(slot.borrow().is_some());
     // SAFETY: GetMenu borrows this private window's installed menu.
     let bar = unsafe { GetMenu(replacement.0.get() as Handle) };
-    select(&replacement, submenu(bar, 4), 0);
+    select(&replacement, submenu(bar, 5), 0);
     assert!(slot.borrow().is_none());
     // SAFETY: The private window stays live after the menu callback has returned.
     assert!(unsafe { GetMenu(replacement.0.get() as Handle) }.is_null());

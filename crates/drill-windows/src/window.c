@@ -7,22 +7,32 @@
 #include <limits.h>
 #include <wchar.h>
 #include "adapters.h"
+#include "window_text.h"
 #include "window_accessibility.c"
 #include "window_placement.c"
 
-enum { ID_QUERY = 101, ID_MODE, ID_RESULTS, ID_STATUS, ID_STOP, ID_CONTINUE };
+
+enum { ID_QUERY = 101, ID_MODE, ID_RESULTS, ID_STATUS, ID_STOP, ID_CONTINUE, ID_TREE };
+typedef struct DrillTreeSlot DrillTreeSlot;
 typedef struct {
     DrillModel *model;
     DrillWinActions *actions;
     DrillMenu *menu;
     DrillListAccessibility *accessibility;
     DrillPlacement placement;
-    HWND hwnd, query_label, query, mode_label, mode, table, status, stop, resume;
-    HFONT font;
+    HWND hwnd, query_label, query, mode_label, mode, table, tree, status, stop, resume;
+    HFONT font, metadata_font;
+    DrillTextRenderer *text;
+    DrillHighlightQuery *highlight;
+    DrillTreeSlot *tree_slots;
+    HTREEITEM *tree_rows;
+    size_t tree_capacity, tree_node_count, tree_row_capacity, tree_row_count;
+    uint64_t tree_base, tree_first_row, tree_revision, tree_order_revision;
     HBRUSH background, field;
     COLORREF face_color, text_color, list_color, stripe_color;
     UINT dpi;
-    int previous_width, sort_column;
+    int previous_width, sort_column, table_widths[4];
+    enum DrillMenuCommand view;
     bool dark, apps, syncing, composing, ascending, poll_again, redo_available;
     uint64_t revision, icon_revision, press_id;
 } DrillWindow;
@@ -31,8 +41,78 @@ static int px(const DrillWindow *ui, int logical) {
     return MulDiv(logical, (int)ui->dpi, 96);
 }
 
+static void draw_result_name(DrillWindow *ui, NMCUSTOMDRAW *draw, uint64_t id,
+                             RECT label, bool grid, bool tree, COLORREF background) {
+    if (!id || !ui->highlight || !drill_win_highlight(ui->actions)) return;
+    DrillRow row;
+    if (!drill_row(ui->model, id, &row)) return;
+    int padding = tree ? px(ui, 2) : px(ui, 5);
+    // Keep the focus outline drawn by the control just outside the text area.
+    InflateRect(&label, -1, -1);
+    COLORREF foreground = ui->text_color;
+    if (draw->uItemState & (CDIS_SELECTED | CDIS_HOT)) {
+        COLORREF native_background = GetPixel(draw->hdc, label.left, label.top);
+        if (native_background != CLR_INVALID) background = native_background;
+        if (background == GetSysColor(COLOR_HIGHLIGHT)) {
+            foreground = GetSysColor(COLOR_HIGHLIGHTTEXT);
+        } else {
+            int lightness = GetRValue(background) * 3 + GetGValue(background) * 6 + GetBValue(background);
+            foreground = lightness >= 1280 ? GetSysColor(COLOR_WINDOWTEXT) : RGB(242, 242, 242);
+        }
+    }
+    draw_highlighted_name(ui->text, ui->highlight, row.cells[0], ui->apps, draw->hdc,
+                          label, padding, grid, tree, foreground, background);
+}
+
 static void update_window(DrillWindow *);
+static void choose_index(DrillWindow *, int);
 #include "window_table.c"
+#include "window_tree.c"
+
+static HWND result_control(const DrillWindow *ui) {
+    return ui->view == MENU_TREE ? ui->tree : ui->table;
+}
+
+static int selected_index(const DrillWindow *ui) {
+    return ui->view == MENU_TREE ? selected_tree_index(ui) : selected_flat_index(ui);
+}
+
+static void show_selection(DrillWindow *ui, int index) {
+    if (ui->view == MENU_TREE) show_tree_selection(ui, index);
+    else show_flat_selection(ui, index);
+}
+
+static void choose_index(DrillWindow *ui, int index) {
+    drill_select(ui->model, id_at(ui, index));
+    ui->syncing = true;
+    show_selection(ui, index);
+    ui->syncing = false;
+}
+
+static void switch_view(DrillWindow *ui, enum DrillMenuCommand view) {
+    if (ui->view == view) return;
+    HWND old = result_control(ui);
+    bool focus = GetFocus() == old;
+    int index = selected_index(ui);
+    if (ui->view == MENU_TABLE) {
+        for (int i = 0; i < 4; ++i) ui->table_widths[i] = ListView_GetColumnWidth(ui->table, i);
+    }
+    ui->syncing = true;
+    ui->press_id = 0;
+    ui->view = view;
+    HWND next = result_control(ui);
+    if (old != next) {
+        ShowWindow(old, SW_HIDE);
+        ShowWindow(next, SW_SHOWNA);
+    }
+    if (view == MENU_TREE) sync_tree(ui, ListView_GetItemCount(ui->table));
+    else setup_flat_view(ui);
+    show_selection(ui, index);
+    ui->syncing = false;
+    drill_windows_menu_set_view(ui->menu, view);
+    if (focus) SetFocus(next);
+    InvalidateRect(next, NULL, FALSE);
+}
 
 static void update_window(DrillWindow *ui) {
     if (ui->syncing || !ui->actions) return;
@@ -53,6 +133,7 @@ static void update_window(DrillWindow *ui) {
         if (ListView_GetItemCount(ui->table) != count) {
             ListView_SetItemCountEx(ui->table, count, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
         }
+        if (ui->view == MENU_TREE) sync_tree(ui, count);
         if (index != selected_index(ui)) {
             show_selection(ui, index);
         }
@@ -66,7 +147,7 @@ static void update_window(DrillWindow *ui) {
         drill_windows_menu_enable(ui->menu, MENU_STOP, state.can_stop);
         drill_windows_menu_enable(ui->menu, MENU_CONTINUE, state.can_continue);
     }
-    InvalidateRect(ui->table, NULL, FALSE);
+    InvalidateRect(result_control(ui), NULL, FALSE);
 }
 
 static int next_window_message(DrillWindow *ui, MSG *message) {
@@ -91,6 +172,10 @@ static void search_changed(DrillWindow *ui) {
     if (utf8) {
         WideCharToMultiByte(CP_UTF8, 0, query, -1, utf8, size, NULL, NULL);
         ui->apps = ComboBox_GetCurSel(ui->mode) == 1;
+        DrillHighlightQuery *parsed = drill_highlight_prepare(utf8);
+        drill_highlight_free(ui->highlight);
+        ui->highlight = parsed;
+        reset_tree(ui);
         drill_query(ui->model, utf8, ui->apps);
         ui->press_id = 0;
         drill_win_reset_icons(ui->actions);
@@ -129,6 +214,8 @@ static void apply_colors(DrillWindow *ui) {
     ListView_SetTextColor(ui->table, ui->text_color);
     ListView_SetBkColor(ui->table, ui->list_color);
     ListView_SetTextBkColor(ui->table, ui->list_color);
+    TreeView_SetBkColor(ui->tree, ui->list_color);
+    TreeView_SetTextColor(ui->tree, ui->text_color);
     RedrawWindow(ui->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
@@ -143,6 +230,12 @@ static void apply_font(DrillWindow *ui) {
     }
     DeleteObject(ui->font);
     ui->font = next;
+    LOGFONTW metadata = metrics.lfMessageFont;
+    metadata.lfPitchAndFamily = FIXED_PITCH | FF_MODERN;
+    wcscpy_s(metadata.lfFaceName, ARRAYSIZE(metadata.lfFaceName), L"Consolas");
+    DeleteObject(ui->metadata_font);
+    ui->metadata_font = CreateFontIndirectW(&metadata);
+    if (ui->text) update_name_font(ui->text, &metrics.lfMessageFont);
 }
 
 static void layout_window(DrillWindow *ui) {
@@ -160,6 +253,7 @@ static void layout_window(DrillWindow *ui) {
     MoveWindow(ui->mode_label, mx - mode_label - gap, margin, mode_label, row, TRUE);
     MoveWindow(ui->mode, mx, margin, mode, px(ui, 130), TRUE);
     MoveWindow(ui->table, 0, table_y, width, max(1, footer - margin - table_y), TRUE);
+    MoveWindow(ui->tree, 0, table_y, width, max(1, footer - margin - table_y), TRUE);
     int button = px(ui, 82), stop_x = width - margin - button, resume_x = stop_x - gap - button;
     MoveWindow(ui->status, margin, footer, max(1, resume_x - margin - gap), row, TRUE);
     MoveWindow(ui->resume, resume_x, footer, button, row, TRUE);
@@ -168,12 +262,20 @@ static void layout_window(DrillWindow *ui) {
     // Preserve user widths. Only distribute the change in window width.
     int delta = width - ui->previous_width;
     if (width > 0 && delta) {
-        int name = ListView_GetColumnWidth(ui->table, 0), path = ListView_GetColumnWidth(ui->table, 1);
         int minimum = px(ui, 80);
-        ListView_SetColumnWidth(ui->table, 0, max(minimum, name + delta / 2));
-        ListView_SetColumnWidth(ui->table, 1, max(minimum, path + delta - delta / 2));
+        if (ui->view == MENU_TABLE) {
+            ui->table_widths[0] = ListView_GetColumnWidth(ui->table, 0);
+            ui->table_widths[1] = ListView_GetColumnWidth(ui->table, 1);
+        }
+        ui->table_widths[0] = max(minimum, ui->table_widths[0] + delta / 2);
+        ui->table_widths[1] = max(minimum, ui->table_widths[1] + delta - delta / 2);
+        if (ui->view == MENU_TABLE) {
+            ListView_SetColumnWidth(ui->table, 0, ui->table_widths[0]);
+            ListView_SetColumnWidth(ui->table, 1, ui->table_widths[1]);
+        }
         ui->previous_width = width;
     }
+    if (ui->view == MENU_LIST) fit_list_column(ui);
 }
 
 static bool plain_key(void) {
@@ -255,13 +357,11 @@ static LRESULT CALLBACK control_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, 
     }
     if (hwnd == ui->table) {
         if (msg == WM_LBUTTONDOWN) {
-            LVHITTESTINFO hit = {0};
-            hit.pt.x = GET_X_LPARAM(lp);
-            hit.pt.y = GET_Y_LPARAM(lp);
-            ui->press_id = id_at(ui, ListView_SubItemHitTest(hwnd, &hit));
+            POINT pos = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ui->press_id = id_at(ui, flat_hit(ui, pos));
         }
         if (msg == WM_CONTEXTMENU && (HWND)wp == hwnd) {
-            context_at(ui, lp);
+            flat_context(ui, lp);
             return 0;
         }
         if (msg == WM_NOTIFY && ui->dark) {
@@ -269,6 +369,17 @@ static LRESULT CALLBACK control_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, 
             if (note->hwndFrom == ListView_GetHeader(hwnd) && note->code == NM_CUSTOMDRAW) {
                 return dark_header(ui, (NMCUSTOMDRAW *)note);
             }
+        }
+    }
+    if (hwnd == ui->tree) {
+        if (msg == WM_LBUTTONDOWN) {
+            POINT pos = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            DrillTreeSlot *slot = tree_hit(ui, pos);
+            ui->press_id = slot ? slot->row : 0;
+        }
+        if (msg == WM_CONTEXTMENU && (HWND)wp == hwnd) {
+            tree_context(ui, lp);
+            return 0;
         }
     }
     if (msg == WM_GETDLGCODE && lp && ((MSG *)lp)->message == WM_KEYDOWN &&
@@ -294,7 +405,8 @@ static LRESULT CALLBACK control_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, 
                 choose_index(ui, wp == VK_DOWN ? min(count - 1, index + 1) : max(-1, index - 1));
                 return 0;
             }
-            if (hwnd == ui->table && wp == VK_UP && index == 0) {
+            if (hwnd == result_control(ui) && wp == VK_UP &&
+                (hwnd == ui->tree ? TreeView_GetSelection(hwnd) == TreeView_GetRoot(hwnd) : index == 0)) {
                 choose_index(ui, -1);
                 SetFocus(ui->query);
                 return 0;
@@ -317,7 +429,7 @@ static void validate_menu(DrillWindow *ui) {
     drill_windows_menu_enable(ui->menu, MENU_UNDO, undo && !ui->redo_available);
     drill_windows_menu_enable(ui->menu, MENU_REDO, undo && ui->redo_available);
     drill_windows_menu_enable(ui->menu, MENU_CUT, start != end);
-    drill_windows_menu_enable(ui->menu, MENU_COPY, start != end || (focus == ui->table && selected));
+    drill_windows_menu_enable(ui->menu, MENU_COPY, start != end || (focus == result_control(ui) && selected));
     drill_windows_menu_enable(ui->menu, MENU_PASTE, editing && IsClipboardFormatAvailable(CF_UNICODETEXT));
     drill_windows_menu_enable(ui->menu, MENU_SELECT_ALL, editing && GetWindowTextLengthW(ui->query) > 0);
 }
@@ -345,7 +457,7 @@ static void window_menu_command(const void *context, uint8_t command) {
     case MENU_SELECT_ALL: if (focus == ui->query) Edit_SetSel(focus, 0, -1); break;
     case MENU_COPY:
         if (focus == ui->query) SendMessageW(focus, WM_COPY, 0, 0);
-        else if (focus == ui->table) {
+        else if (focus == result_control(ui)) {
             uint64_t id = id_at(ui, selected_index(ui));
             if (id) drill_win_copy_path(ui->actions, id);
         }
@@ -354,6 +466,9 @@ static void window_menu_command(const void *context, uint8_t command) {
         if (command == MENU_STOP) drill_stop(ui->model);
         else drill_continue(ui->model);
         update_window(ui);
+        break;
+    case MENU_TABLE: case MENU_GRID: case MENU_LIST: case MENU_TREE:
+        switch_view(ui, (enum DrillMenuCommand)command);
         break;
     case MENU_INTERFACE: case MENU_SYNTAX:
         drill_win_show_panel(ui->actions, command == MENU_INTERFACE);
@@ -375,11 +490,19 @@ static bool create_controls(DrillWindow *ui) {
     ui->table = add_control(ui, WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"Search results",
                             WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS |
                             LVS_OWNERDATA | LVS_SHAREIMAGELISTS, ID_RESULTS);
+    ui->tree = add_control(ui, WS_EX_CLIENTEDGE, WC_TREEVIEWW, L"Search results",
+                           WS_TABSTOP | TVS_HASLINES | TVS_HASBUTTONS | TVS_LINESATROOT |
+                           TVS_SHOWSELALWAYS | TVS_DISABLEDRAGDROP, ID_TREE);
+    if (ui->tree) {
+        ShowWindow(ui->tree, SW_HIDE);
+        SendMessageW(ui->tree, CCM_SETUNICODEFORMAT, TRUE, 0);
+        TreeView_SetExtendedStyle(ui->tree, TVS_EX_DOUBLEBUFFER, TVS_EX_DOUBLEBUFFER);
+    }
     ui->status = add_control(ui, 0, L"STATIC", L"", SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS, ID_STATUS);
     ui->resume = add_control(ui, 0, L"BUTTON", L"&Continue", WS_TABSTOP | BS_PUSHBUTTON, ID_CONTINUE);
     ui->stop = add_control(ui, 0, L"BUTTON", L"S&top", WS_TABSTOP | BS_PUSHBUTTON, ID_STOP);
     if (!ui->query_label || !ui->query || !ui->mode_label || !ui->mode || !ui->table ||
-        !ui->status || !ui->resume || !ui->stop) return false;
+        !ui->tree || !ui->status || !ui->resume || !ui->stop) return false;
     if (ComboBox_AddString(ui->mode, L"Files") < 0 || ComboBox_AddString(ui->mode, L"Apps") < 0 ||
         !make_columns(ui)) return false;
     ComboBox_SetCurSel(ui->mode, 0);
@@ -387,14 +510,17 @@ static bool create_controls(DrillWindow *ui) {
     // Set the text inset inside the native edit border.
     SendMessageW(ui->query, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(px(ui, 5), px(ui, 5)));
     if (!SetWindowSubclass(ui->query, control_proc, ID_QUERY, (DWORD_PTR)ui) ||
-        !SetWindowSubclass(ui->table, control_proc, ID_RESULTS, (DWORD_PTR)ui)) return false;
-    ui->actions = drill_win_actions_create(ui->hwnd, ui->model, ui->table);
+        !SetWindowSubclass(ui->table, control_proc, ID_RESULTS, (DWORD_PTR)ui) ||
+        !SetWindowSubclass(ui->tree, control_proc, ID_TREE, (DWORD_PTR)ui)) return false;
+    ui->actions = drill_win_actions_create(ui->hwnd, ui->model, ui->table, ui->tree);
     if (!ui->actions) return false;
     ui->menu = drill_windows_menu_install(ui->hwnd, window_menu_command, ui);
     if (!ui->menu) return false;
     ui->accessibility = list_accessibility_create(ui->table, ui->model);
+    ui->text = create_text_renderer();
     apply_font(ui);
     apply_colors(ui);
+    apply_metadata_columns(ui);
     update_window(ui);
     layout_window(ui);
     return SetTimer(ui->hwnd, 1, 35, NULL) != 0;
@@ -430,9 +556,10 @@ static LRESULT CALLBACK search_window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARA
         ui->dpi = HIWORD(wp);
         if (ui->table && old) {
             for (int i = 0; i < 4; ++i) {
-                int width = ListView_GetColumnWidth(ui->table, i);
-                ListView_SetColumnWidth(ui->table, i, MulDiv(width, (int)ui->dpi, (int)old));
+                if (ui->view == MENU_TABLE) ui->table_widths[i] = ListView_GetColumnWidth(ui->table, i);
+                ui->table_widths[i] = MulDiv(ui->table_widths[i], (int)ui->dpi, (int)old);
             }
+            if (ui->view != MENU_TREE) setup_flat_view(ui);
             ui->previous_width = MulDiv(ui->previous_width, (int)ui->dpi, (int)old);
             apply_font(ui);
             drill_win_reset_icons(ui->actions);
@@ -465,6 +592,7 @@ static LRESULT CALLBACK search_window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARA
     case WM_NOTIFY: {
         NMHDR *note = (NMHDR *)lp;
         if (note->hwndFrom == ui->table) return table_notify(ui, note);
+        if (note->hwndFrom == ui->tree) return tree_notify(ui, note);
         if (ui->dark && note->code == NM_CUSTOMDRAW &&
             (note->hwndFrom == ui->resume || note->hwndFrom == ui->stop)) {
             return dark_button(ui, (NMCUSTOMDRAW *)note);
@@ -472,8 +600,9 @@ static LRESULT CALLBACK search_window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARA
         break;
     }
     case WM_CONTEXTMENU:
-        if ((HWND)wp == ui->table) {
-            context_at(ui, lp);
+        if ((HWND)wp == result_control(ui)) {
+            if (ui->view == MENU_TREE) tree_context(ui, lp);
+            else flat_context(ui, lp);
             return 0;
         }
         break;
@@ -484,7 +613,10 @@ static LRESULT CALLBACK search_window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARA
         drill_win_panel_closed(ui->actions, (HWND)wp);
         return 0;
     case DRILL_WM_PREFERENCES:
-        if (ui->actions) apply_colors(ui);
+        if (ui->actions) {
+            apply_metadata_columns(ui);
+            apply_colors(ui);
+        }
         return 0;
     case WM_THEMECHANGED:
     case WM_SYSCOLORCHANGE:
@@ -525,6 +657,7 @@ static LRESULT CALLBACK search_window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARA
         save_placement(&ui->placement);
         list_accessibility_destroy(ui->accessibility);
         ui->accessibility = NULL;
+        reset_tree(ui);
         drill_stop(ui->model);
         PostQuitMessage(0);
         return 0;
@@ -553,8 +686,9 @@ int drill_native_run(DrillModel *model) {
     DrillWindow ui = {0};
     ui.model = model;
     ui.sort_column = -1;
+    ui.view = MENU_TABLE;
     int result = 1;
-    INITCOMMONCONTROLSEX controls = {sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES};
+    INITCOMMONCONTROLSEX controls = {sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_STANDARD_CLASSES};
     if (InitCommonControlsEx(&controls) && RegisterClassExW(&wc)) {
         DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
         UINT dpi = GetDpiForSystem();
@@ -583,6 +717,9 @@ int drill_native_run(DrillModel *model) {
         }
         if (ui.menu) drill_windows_menu_remove(ui.menu);
         if (ui.actions) drill_win_actions_destroy(ui.actions);
+        destroy_text_renderer(ui.text);
+        drill_highlight_free(ui.highlight);
+        DeleteObject(ui.metadata_font);
         DeleteObject(ui.font);
         DeleteObject(ui.field);
         DeleteObject(ui.background);

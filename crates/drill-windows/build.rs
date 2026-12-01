@@ -33,6 +33,11 @@ fn msvc_arch(triple: &str) -> &str {
     }
 }
 
+fn source_name(unit: &str) -> String {
+    let extension = if unit == "window_text" { "cpp" } else { "c" };
+    format!("src/{unit}.{extension}")
+}
+
 fn compile_msvc(host: &str, target: &str, units: &[&str], out: &Path, archive: &Path) {
     let native = host.contains("-windows-");
     let crt = if env::var("CARGO_CFG_TARGET_FEATURE")
@@ -84,9 +89,9 @@ fn compile_msvc(host: &str, target: &str, units: &[&str], out: &Path, archive: &
             output.push(&object);
             run(Command::new(&compiler)
                 .arg(format!("--target={target}"))
-                .args(["/nologo", "/TC", "/O2", crt, "/c"])
+                .args(["/nologo", "/O2", crt, "/c"])
                 .arg(output)
-                .arg(format!("src/{unit}.c")));
+                .arg(source_name(unit)));
             lib.arg(object);
         }
         run(&mut lib);
@@ -148,9 +153,15 @@ fn compile_mingw(host: &str, target: &str, units: &[&str], out: &Path, archive: 
     ar.arg("crs").arg(archive);
     for unit in units {
         let object = out.join(format!("{unit}.o"));
-        run(Command::new(&compiler)
-            .args(["-std=c11", "-O2", "-c"])
-            .arg(format!("src/{unit}.c"))
+        let mut command = Command::new(&compiler);
+        if *unit == "window_text" {
+            command.args(["-std=c++17", "-fno-exceptions"]);
+        } else {
+            command.arg("-std=c11");
+        }
+        run(command
+            .args(["-O2", "-c"])
+            .arg(source_name(unit))
             .arg("-o")
             .arg(&object));
         ar.arg(object);
@@ -173,12 +184,13 @@ fn main() {
     for (enabled, unit) in [
         (desktop, "native"),
         (desktop, "accessibility_guids"),
+        (desktop, "window_text"),
         (clipboard, "clipboard"),
         (menu, "menu"),
         (shell_icons, "file_icon"),
     ] {
         if enabled {
-            println!("cargo:rerun-if-changed=src/{unit}.c");
+            println!("cargo:rerun-if-changed={}", source_name(unit));
             units.push(unit);
         }
     }
@@ -217,6 +229,7 @@ fn main() {
     if desktop {
         for file in [
             "../drill-desktop/include/DrillDesktop.h",
+            "../drill-query/ffi/DrillHighlight.h",
             "src/window_actions.h",
             "src/window_actions.c",
             "src/window_shell.c",
@@ -226,13 +239,16 @@ fn main() {
             "src/window_panels.c",
             "src/window.c",
             "src/window_table.c",
+            "src/window_tree.c",
+            "src/window_text.h",
             "src/window_placement.c",
             "src/window_accessibility.c",
         ] {
             println!("cargo:rerun-if-changed={file}");
         }
         for library in [
-            "shell32", "ole32", "oleaut32", "uuid", "advapi32", "dwmapi", "uxtheme",
+            "shell32", "ole32", "oleaut32", "uuid", "advapi32", "dwmapi", "uxtheme", "dwrite",
+            "d2d1",
         ] {
             println!("cargo:rustc-link-lib={library}");
         }

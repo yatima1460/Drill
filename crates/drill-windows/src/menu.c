@@ -7,7 +7,7 @@
 
 enum { FIRST_DRILL_COMMAND = 0x4001, DRILL_SUBCLASS = 1 };
 
-enum { FILE_POPUP, EDIT_POPUP, SEARCH_POPUP, SETTINGS_POPUP, HELP_POPUP };
+enum { FILE_POPUP, EDIT_POPUP, VIEW_POPUP, SEARCH_POPUP, SETTINGS_POPUP, HELP_POPUP };
 
 static const struct {
     UINT popup;
@@ -25,6 +25,10 @@ static const struct {
     { EDIT_POPUP, MENU_COPY, L"&Copy\tCtrl+C", FCONTROL, 'C' },
     { EDIT_POPUP, MENU_PASTE, L"&Paste\tCtrl+V", FCONTROL, 'V' },
     { EDIT_POPUP, MENU_SELECT_ALL, L"Select &All\tCtrl+A", FCONTROL, 'A' },
+    { VIEW_POPUP, MENU_TABLE, L"&Table", 0, 0 },
+    { VIEW_POPUP, MENU_GRID, L"&Grid", 0, 0 },
+    { VIEW_POPUP, MENU_LIST, L"&List", 0, 0 },
+    { VIEW_POPUP, MENU_TREE, L"T&ree", 0, 0 },
     { SEARCH_POPUP, MENU_FIND, L"&Find\tCtrl+F", FCONTROL, 'F' },
     { SEARCH_POPUP, MENU_STOP, L"&Stop", 0, 0 },
     { SEARCH_POPUP, MENU_CONTINUE, L"&Continue", 0, 0 },
@@ -164,6 +168,7 @@ static bool build_menu(DrillMenu *menu) {
             keys[count++].key = items[i].key;
         }
     }
+    drill_windows_menu_set_view(menu, MENU_TABLE);
     menu->accelerators = CreateAcceleratorTableW(keys, count);
     return menu->accelerators != NULL;
 }
@@ -220,6 +225,11 @@ void drill_windows_menu_set_enabled(DrillMenu *menu, bool stop, bool settings) {
         menu->settings = settings;
         DrawMenuBar(menu->window);
     }
+}
+
+void drill_windows_menu_set_view(DrillMenu *menu, enum DrillMenuCommand command) {
+    CheckMenuRadioItem(menu->popups[VIEW_POPUP], FIRST_DRILL_COMMAND + MENU_TABLE,
+                      FIRST_DRILL_COMMAND + MENU_TREE, FIRST_DRILL_COMMAND + command, MF_BYCOMMAND);
 }
 
 void drill_windows_menu_set_dark(DrillMenu *menu, bool dark) {

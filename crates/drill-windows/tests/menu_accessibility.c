@@ -10,7 +10,7 @@
 
 #include "../src/adapters.h"
 
-static const WCHAR *const titles[] = { L"File", L"Edit", L"Search", L"Settings", L"Help" };
+static const WCHAR *const titles[] = { L"File", L"Edit", L"View", L"Search", L"Settings", L"Help" };
 
 static void unused_command(const void *context, uint8_t command) {
     (void)context;

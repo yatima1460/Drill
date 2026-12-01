@@ -13,13 +13,16 @@ enum { DRILL_DWM_DARK_TITLE = 20 };
 #define DRILL_WM_PANEL_CLOSED (WM_APP + 43)
 
 typedef struct DrillWinActions DrillWinActions;
-DrillWinActions *drill_win_actions_create(HWND owner, DrillModel *model, HWND table);
+DrillWinActions *drill_win_actions_create(HWND owner, DrillModel *model, HWND table, HWND tree);
 void drill_win_actions_destroy(DrillWinActions *actions);
 void drill_win_show_panel(DrillWinActions *actions, bool settings);
 void drill_win_open(DrillWinActions *actions, uint64_t id);
 void drill_win_copy_path(DrillWinActions *actions, uint64_t id);
 void drill_win_context(DrillWinActions *actions, uint64_t id, POINT screen, bool apps);
-int drill_win_icon(DrillWinActions *actions, uint64_t id);
+int drill_win_icon(DrillWinActions *actions, uint64_t id, bool large);
+int drill_win_folder_icon(const DrillWinActions *actions);
+bool drill_win_highlight(const DrillWinActions *actions);
+bool drill_win_monospace(const DrillWinActions *actions);
 void drill_win_reset_icons(DrillWinActions *actions);
 bool drill_win_dark(const DrillWinActions *actions);
 void drill_win_refresh_theme(DrillWinActions *actions);

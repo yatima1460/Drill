@@ -469,6 +469,86 @@ static void search_and_sort(void) {
     results(3);
 }
 
+static void select_view(int view) {
+    static const WORD keys[] = {'T', 'G', 'L', 'R'};
+    MENUBARINFO bounds = {0};
+    bounds.cbSize = sizeof(bounds);
+    REQUIRE(GetMenuBarInfo(window, OBJID_MENU, 3, &bounds));
+    POINT center = {(bounds.rcBar.left + bounds.rcBar.right) / 2,
+                    (bounds.rcBar.top + bounds.rcBar.bottom) / 2};
+    click_point(window, center);
+    GUITHREADINFO thread = {0};
+    thread.cbSize = sizeof(thread);
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    do {
+        REQUIRE(GetGUIThreadInfo(app.dwThreadId, &thread));
+        if (thread.flags & GUI_INMENUMODE) break;
+    } while (retry(deadline));
+    REQUIRE(thread.flags & GUI_INMENUMODE);
+    key(keys[view], false);
+    do {
+        REQUIRE(GetGUIThreadInfo(app.dwThreadId, &thread));
+        if (!(thread.flags & GUI_INMENUMODE)) return;
+    } while (retry(deadline));
+    fail("View menu stayed open after selection");
+}
+
+static void test_result_views(void) {
+    stage = "switching native result views";
+    click_point(list, first_row());
+    selected(0);
+    copy_and_expect(paths[1]); // The previous test left the search in descending Name order.
+    HWND tree = control(window, 107, WC_TREEVIEWW);
+    REQUIRE(!IsWindowVisible(tree));
+    select_view(1);
+    REQUIRE(message(list, LVM_GETVIEW, 0, 0) == LV_VIEW_ICON);
+    REQUIRE(message(list, LVM_GETIMAGELIST, LVSIL_NORMAL, 0));
+    wait_for_focus(list);
+    selected(0);
+    copy_and_expect(paths[1]);
+
+    select_view(2);
+    REQUIRE(message(list, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS && !IsWindowVisible(header));
+    REQUIRE(message(list, LVM_GETCOLUMNWIDTH, 0, 0) > 0);
+    REQUIRE(message(list, LVM_GETCOLUMNWIDTH, 1, 0) == 0);
+    selected(0);
+    copy_and_expect(paths[1]);
+
+    select_view(3);
+    REQUIRE(!IsWindowVisible(list) && IsWindowVisible(tree));
+    wait_for_focus(tree);
+    LRESULT item = message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0);
+    LRESULT parent = message(tree, TVM_GETNEXTITEM, TVGN_PARENT, item);
+    REQUIRE(item && parent && message(tree, TVM_GETCOUNT, 0, 0) > 3);
+    copy_and_expect(paths[1]);
+    message(tree, TVM_EXPAND, TVE_COLLAPSE, parent);
+    REQUIRE(!(message(tree, TVM_GETITEMSTATE, (WPARAM)parent, TVIS_EXPANDED) & TVIS_EXPANDED));
+    message(tree, TVM_EXPAND, TVE_EXPAND, parent);
+    REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)parent, TVIS_EXPANDED) & TVIS_EXPANDED);
+    message(tree, TVM_SELECTITEM, TVGN_CARET, item);
+
+    select_view(0);
+    REQUIRE(IsWindowVisible(list) && IsWindowVisible(header) && !IsWindowVisible(tree));
+    REQUIRE(message(list, LVM_GETCOLUMNWIDTH, 1, 0) > 0);
+    wait_for_focus(list);
+    selected(0);
+    copy_and_expect(paths[1]);
+
+    // Replacing a query in Tree clears the old selection and native hierarchy.
+    select_view(3);
+    click(edit);
+    key('A', true);
+    type_text(L"win-native-missing");
+    results(0);
+    REQUIRE(message(tree, TVM_GETCOUNT, 0, 0) == 0 &&
+            message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == 0);
+    select_view(0);
+    wait_for_focus(edit);
+    key('A', true);
+    type_text(L"win-native");
+    results(3);
+}
+
 // Each copy of the fixture app appends one byte. Concurrent activations must be
 // visible independently, including ones which start after a shortcut returns.
 static DWORD launches(void) {
@@ -637,6 +717,16 @@ static void panels(void) {
     HWND check = control(settings, 6104, L"Button");
     expect_text(check, L"Show EXE icons");
     expect_text(control(settings, 6105, L"Button"), L"Show AppImage icons");
+    HWND highlight = control(settings, 6112, L"Button");
+    HWND monospace = control(settings, 6113, L"Button");
+    expect_text(highlight, L"Highlight matching text");
+    expect_text(monospace, L"Right-align Size and Date in a monospaced font");
+    REQUIRE(message(highlight, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    REQUIRE(message(monospace, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    click(highlight);
+    click(monospace);
+    REQUIRE(message(highlight, BM_GETCHECK, 0, 0) == BST_UNCHECKED);
+    REQUIRE(message(monospace, BM_GETCHECK, 0, 0) == BST_UNCHECKED);
     bool checked = message(check, BM_GETCHECK, 0, 0) == BST_CHECKED;
     close_panel(settings);
     expect_icon(RGB(0, 255, 0), checked);
@@ -758,6 +848,10 @@ static void check_geometry(const WCHAR *executable) {
 
     launch(executable, root, false);
     window = find_window(L"DrillSearchWindow", L"Drill");
+    HWND settings = open_settings();
+    REQUIRE(message(control(settings, 6112, L"Button"), BM_GETCHECK, 0, 0) == BST_UNCHECKED);
+    REQUIRE(message(control(settings, 6113, L"Button"), BM_GETCHECK, 0, 0) == BST_UNCHECKED);
+    close_panel(settings);
     wait_for_bounds(&normal);
     message(window, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
     wait_for_maximized();
@@ -789,6 +883,10 @@ int wmain(int argc, WCHAR **argv) {
     atexit(clean_up);
     preserve_value(L"Software\\Drill\\Interface", L"WindowPlacement");
     preserve_value(L"Software\\Drill\\Interface", L"ShowExeIcons");
+    preserve_value(L"Software\\Drill\\Interface", L"HighlightMatchingText");
+    preserve_value(L"Software\\Drill\\Interface", L"MonospacedMetadataColumns");
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Drill\\Interface", L"HighlightMatchingText");
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Drill\\Interface", L"MonospacedMetadataColumns");
     fixture();
     launch(argv[1], root, false);
     bind_window();
@@ -798,6 +896,7 @@ int wmain(int argc, WCHAR **argv) {
     REQUIRE(!IsWindowVisible(control(window, 106, L"Button")));
     stage = "typing and sorting";
     search_and_sort();
+    test_result_views();
     filter_and_launch();
     if (use_msaa) {
         stage = "keeping installed Notepad outside explicit-root Files search";
@@ -816,7 +915,7 @@ int wmain(int argc, WCHAR **argv) {
     stage = "displaying macOS bundle icons";
     bundle_icons(argv[1]);
     if (use_msaa) CoUninitialize();
-    fputs("Native Windows search, selection, clipboard, sorting, launch shortcuts, panels, geometry and bundle icons passed.\n",
+    fputs("Native Windows search, selection, clipboard, sorting, result views, launch shortcuts, panels, geometry and bundle icons passed.\n",
           use_msaa ? stdout : stderr);
     return 0;
 }

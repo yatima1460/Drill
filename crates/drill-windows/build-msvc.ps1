@@ -28,8 +28,9 @@ if ($activeArch -ne $TargetArch -or !$env:INCLUDE -or !$env:LIB) {
 
 $objects = foreach ($unit in $Units.Split(',')) {
     $object = Join-Path $OutDir "$unit.obj"
-    $source = Join-Path $PSScriptRoot "src/$unit.c"
-    & $Compiler '/nologo' '/TC' '/O2' $Crt '/c' "/Fo$object" $source | Out-Host
+    $extension = if ($unit -eq 'window_text') { 'cpp' } else { 'c' }
+    $source = Join-Path $PSScriptRoot "src/$unit.$extension"
+    & $Compiler '/nologo' '/O2' $Crt '/c' "/Fo$object" $source | Out-Host
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $object
 }
