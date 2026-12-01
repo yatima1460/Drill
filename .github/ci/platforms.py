@@ -104,6 +104,12 @@ PULL_REQUEST_PATHS = {
 PUSH_PATHS = {
     "shellcheck": SHELL_PATHS,
     "website": WEBSITE_TOOL_PATHS,
+    "pages": (
+        "docs/**",
+        ".github/workflows/pages.yml",
+        ".github/workflows/pages-build.yml",
+        ".github/ci/check-pages-main.sh",
+    ),
 }
 
 
@@ -189,12 +195,6 @@ def matches_workflow_paths(path, patterns):
     return included
 
 
-def changes_published_website(path):
-    return path == ".github/workflows/pages.yml" or (
-        path.startswith("docs/") and not path.lower().endswith((".md", ".markdown"))
-    )
-
-
 def changed_paths(event):
     if event == "workflow_dispatch":
         return []
@@ -212,12 +212,12 @@ def check_outputs(paths, event):
     values = {platform: platform in platforms for platform in sorted(ALL)}
     values["release"] = release
     workflow_paths = {"pull_request": PULL_REQUEST_PATHS, "push": PUSH_PATHS}.get(event, {})
-    for job in PULL_REQUEST_PATHS:
+    for job in sorted(PULL_REQUEST_PATHS.keys() | PUSH_PATHS.keys()):
         patterns = workflow_paths.get(job, ())
         values[job] = bool(patterns) and any(matches_workflow_paths(path, patterns) for path in paths)
-    # Pages still validates before deployment. Cover changed site inputs here when native checks also run.
-    if event == "push" and platforms & {"windows", "macos"}:
-        values["website"] |= any(map(changes_published_website, paths))
+    # When publishing the site, run any required website validation inside the Pages workflow.
+    values["pages-force-validate"] = values["pages"] and values["website"]
+    values["website"] = values["website"] and not values["pages"]
     values["duplicates"] = bool(platforms) or any(map(scans_source, paths))
     return values
 

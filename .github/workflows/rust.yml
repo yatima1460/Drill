@@ -22,6 +22,8 @@ jobs:
       shellcheck: ${{ steps.select.outputs.shellcheck }}
       offline-source: ${{ steps.select.outputs.offline-source }}
       website: ${{ steps.select.outputs.website }}
+      pages: ${{ steps.select.outputs.pages }}
+      pages-force-validate: ${{ steps.select.outputs.pages-force-validate }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -270,6 +272,45 @@ jobs:
     needs: platforms
     if: needs.platforms.outputs.website == 'true'
     uses: ./.github/workflows/website.yml
+  pages:
+    name: Build GitHub Pages
+    needs: platforms
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.platforms.outputs.pages == 'true'
+    permissions:
+      contents: read
+      deployments: read
+      pages: read
+    uses: ./.github/workflows/pages-build.yml
+    with:
+      force_validate: ${{ needs.platforms.outputs.pages-force-validate == 'true' }}
+  pages-deploy:
+    name: Publish GitHub Pages
+    needs: [platforms, pages]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          needs.pages.result == 'success' && needs.pages.outputs.publishing == 'workflow' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: pages-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the tested site is still current
+        env:
+          FORCE_VALIDATE: ${{ needs.platforms.outputs.pages-force-validate }}
+        run: bash .github/ci/check-pages-main.sh
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deployment
   # Native jobs wait for the same Linux jobs and allow checks skipped by path routing.
   windows-ui:
     needs: &linux-checks
@@ -283,6 +324,7 @@ jobs:
       - shellcheck
       - offline-source
       - website
+      - pages
     if: >-
       ${{ !cancelled() && needs.platforms.result == 'success' &&
           !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&

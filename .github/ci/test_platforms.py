@@ -164,17 +164,39 @@ class PlatformRouting(unittest.TestCase):
         self.assertTrue(outputs["shellcheck"])
 
     def test_automatic_linux_checks_on_main(self):
-        self.assertTrue(check_outputs(["tools/website-ci/package.json"], "push")["website"])
         self.assertTrue(check_outputs(["scripts/example.sh"], "push")["shellcheck"])
         self.assertFalse(check_outputs(["vendor/example/build.sh"], "push")["shellcheck"])
-        self.assertFalse(check_outputs(["docs/index.html"], "push")["website"])
-        self.assertFalse(check_outputs(["docs/index.html", "tests/native_ui/linux.py"], "push")["website"])
-        self.assertTrue(check_outputs(["docs/index.html", "src/main.rs"], "push")["website"])
-        self.assertTrue(check_outputs([".github/workflows/pages.yml", "src/main.rs"], "push")["website"])
-        self.assertFalse(check_outputs(["docs/README.MARKDOWN", "src/main.rs"], "push")["website"])
         outputs = check_outputs(["Cargo.toml", "Makefile"], "push")
         for job in ("mutations", "proofs", "offline-source"):
             self.assertFalse(outputs[job], job)
+
+    def test_pages_and_website_main_routing(self):
+        for paths, expected in [
+            (["docs/index.html"], {"pages"}),
+            (["docs/verification.md", "src/main.rs"], {"pages"}),
+            (["docs/index.html", "tests/native_ui/linux.py"], {"pages"}),
+            ([".github/workflows/pages.yml", "src/main.rs"], {"pages"}),
+            ([".github/workflows/pages-build.yml"], {"pages"}),
+            ([".github/ci/check-pages-main.sh"], {"pages"}),
+            (["tools/website-ci/package.json"], {"website"}),
+            ([".github/workflows/website.yml"], {"website"}),
+            (["docs/README.MARKDOWN", "tools/website-ci/package.json"], {"pages", "pages-force-validate"}),
+            ([".github/workflows/pages.yml", ".github/workflows/website.yml"], {"pages", "pages-force-validate"}),
+            (["tools/website-ci-extra/package.json", "docs-extra/index.html"], set()),
+        ]:
+            with self.subTest(paths=paths):
+                outputs = check_outputs(paths, "push")
+                jobs = {"website", "pages", "pages-force-validate"}
+                self.assertEqual({job for job in jobs if outputs[job]}, expected)
+
+    def test_pages_only_runs_automatically_on_push(self):
+        paths = ["docs/index.html", ".github/workflows/pages.yml", "tools/website-ci/package.json"]
+        for event in ("pull_request", "workflow_dispatch"):
+            with self.subTest(event=event):
+                outputs = check_outputs(paths, event)
+                self.assertFalse(outputs["pages"])
+                self.assertFalse(outputs["pages-force-validate"])
+                self.assertEqual(outputs["website"], event == "pull_request")
 
     def test_detector_source_runs_only_the_duplicate_check(self):
         for event in ("pull_request", "push"):
