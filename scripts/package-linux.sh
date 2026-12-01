@@ -96,6 +96,6 @@ license = GPL-2.0-only
 depend = glibc
 depend = gtk3
 PKGINFO
-tar --zstd -C build/arch -cf "$arch_package" .PKGINFO usr
+tar --zstd --numeric-owner --owner=0 --group=0 -C build/arch -cf "$arch_package" .PKGINFO usr
 tar --zstd -xOf "$arch_package" .PKGINFO | grep -Fx "arch = $arch"
 tar --zstd -xOf "$arch_package" usr/bin/drill | cmp "$drill" -
