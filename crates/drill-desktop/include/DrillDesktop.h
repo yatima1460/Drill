@@ -26,6 +26,12 @@ typedef struct {
     bool directory, registered_app, app_bundle;
     const char *desktop_id; /* registered GIO desktop ID, otherwise NULL */
 } DrillRow;
+typedef struct {
+    uint64_t id, parent_id; /* parent_id is 0 for a root */
+    uint64_t row_id; /* 0 for a folder added only to show the hierarchy */
+    size_t row_index; /* current flat row index, SIZE_MAX for a synthetic folder */
+    const char *name; /* UTF-8, borrowed until the next tree sync or model mutation */
+} DrillTreeNode;
 void drill_query(DrillModel *, const char *utf8, bool apps);
 DrillState drill_tick(DrillModel *);
 void drill_stop(DrillModel *);
@@ -34,6 +40,11 @@ void drill_sort(DrillModel *, unsigned column);
 void drill_select(DrillModel *, uint64_t id); /* 0 clears selection */
 uint64_t drill_row_id(const DrillModel *, size_t index); /* 0 if absent */
 bool drill_row(const DrillModel *, uint64_t id, DrillRow *out);
+uint64_t drill_tree_revision(const DrillModel *); /* result changes only */
+/* Prepare the tree for the current result revision. Read nodes in preorder.
+ * A node ID remains stable until a new query replaces the results. */
+size_t drill_tree_node_count(DrillModel *);
+bool drill_tree_node(const DrillModel *, size_t index, DrillTreeNode *out);
 /* 32x32 straight RGBA. 1 ready, 0 pending, -1 use platform fallback. */
 int drill_embedded_icon(DrillModel *, uint64_t id, bool exe, bool appimage, uint8_t rgba[4096]);
 /* Implemented by the target SDK adapter. Model remains owned by Rust. */

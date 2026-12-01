@@ -1,4 +1,4 @@
-//! Shared search and table model for the Win32 and GTK desktop frontends.
+//! Shared search and result model for the Win32 and GTK desktop frontends.
 #![cfg(any(windows, target_os = "linux", test))]
 
 mod icons;
@@ -14,12 +14,14 @@ mod search;
 mod test_directory;
 #[cfg(test)]
 mod tests;
+mod tree;
 
 use icons::IconResult;
 use model::Model;
 use rows::Column;
 use std::ffi::{c_char, c_int, c_uint, CStr};
 use std::time::Instant;
+use tree::DrillTreeNode;
 
 #[cfg(windows)]
 type DrillPathChar = u16;
@@ -139,6 +141,29 @@ unsafe extern "C" fn drill_row(model: &Model, id: u64, out: *mut DrillRow) -> bo
     }
     // SAFETY: out is the caller's writable DrillRow.
     unsafe { out.write(row.native()) };
+    true
+}
+
+#[no_mangle]
+extern "C" fn drill_tree_revision(model: &Model) -> u64 {
+    model.rows.revision()
+}
+
+#[no_mangle]
+extern "C" fn drill_tree_node_count(model: &mut Model) -> usize {
+    model.tree.sync(&model.rows)
+}
+
+#[no_mangle]
+unsafe extern "C" fn drill_tree_node(model: &Model, index: usize, out: *mut DrillTreeNode) -> bool {
+    if model.tree.revision() != model.rows.revision() || out.is_null() {
+        return false;
+    }
+    let Some(node) = model.tree.node(index) else {
+        return false;
+    };
+    // SAFETY: out is the caller's writable DrillTreeNode.
+    unsafe { out.write(node) };
     true
 }
 

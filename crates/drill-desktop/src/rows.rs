@@ -148,6 +148,7 @@ impl Sort {
 // or spliced without moving rows or making native table lookups linear.
 pub(super) struct Rows {
     first_id: u64,
+    revision: u64,
     entries: Vec<Row>,
     order: Vec<usize>,
     exact_count: usize,
@@ -160,6 +161,7 @@ impl Rows {
     pub fn new() -> Self {
         Self {
             first_id: 1,
+            revision: 1,
             entries: Vec::new(),
             order: Vec::new(),
             exact_count: 0,
@@ -170,6 +172,7 @@ impl Rows {
     }
 
     pub fn clear(&mut self) {
+        self.revision += 1;
         self.first_id += self.entries.len() as u64;
         self.entries.clear();
         self.order.clear();
@@ -180,6 +183,22 @@ impl Rows {
 
     pub fn len(&self) -> usize {
         self.order.len()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn first_id(&self) -> u64 {
+        self.first_id
+    }
+
+    pub fn entries(&self) -> &[Row] {
+        &self.entries
+    }
+
+    pub fn displayed_slots(&self) -> &[usize] {
+        &self.order
     }
 
     pub fn id(&self, index: usize) -> Option<u64> {
@@ -210,6 +229,7 @@ impl Rows {
     }
 
     pub fn sort(&mut self, column: Column) {
+        self.revision += 1;
         let sort = Sort {
             column,
             ascending: !self.sort.is_some_and(|s| s.column == column && s.ascending),
@@ -225,6 +245,7 @@ impl Rows {
         if batch.is_empty() {
             return;
         }
+        self.revision += 1;
         let first = self.entries.len();
         self.entries.extend(batch.into_iter().map(|hit| Row {
             hit,

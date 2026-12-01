@@ -1,6 +1,7 @@
 use crate::icons::EmbeddedIcons;
 use crate::rows::{text, Rows};
 use crate::search::{Hit, Poll, Roots, Session};
+use crate::tree::Tree;
 use drill_core::DiscoveryCache;
 use std::ffi::CString;
 use std::path::PathBuf;
@@ -29,6 +30,7 @@ pub(super) struct Model {
     limit: usize,
     phase: Phase,
     pub rows: Rows,
+    pub tree: Tree,
     pub status: CString,
     pub revision: u64,
     pub icons: EmbeddedIcons,
@@ -63,6 +65,7 @@ impl Model {
             limit: page_size,
             phase: Phase::Running(session),
             rows: Rows::new(),
+            tree: Tree::default(),
             status: c"Searching · 0 results".into(),
             revision: 1,
             icons: EmbeddedIcons::new(),
