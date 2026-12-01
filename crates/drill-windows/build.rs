@@ -237,6 +237,7 @@ fn main() {
             "src/window_icons.c",
             "src/window_icon_path.h",
             "src/window_panels.c",
+            "src/window_search_settings.c",
             "src/window.c",
             "src/window_table.c",
             "src/window_tree.c",

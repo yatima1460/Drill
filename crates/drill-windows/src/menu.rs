@@ -36,6 +36,7 @@ pub enum Command {
     Grid,
     List,
     Tree,
+    SearchSettings,
 }
 
 pub struct Menu {
@@ -106,6 +107,7 @@ unsafe extern "C" fn dispatch(context: *const c_void, command: u8) {
         14 => Command::Grid,
         15 => Command::List,
         16 => Command::Tree,
+        17 => Command::SearchSettings,
         _ => return,
     };
     // SAFETY: The native subclass borrows the boxed Rc only while installed.

@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include "menu_appearance.c"
 
-enum { FIRST_DRILL_COMMAND = 0x4001, DRILL_SUBCLASS = 1 };
+enum { DRILL_SUBCLASS = 1 };
 
 enum { FILE_POPUP, EDIT_POPUP, VIEW_POPUP, SEARCH_POPUP, SETTINGS_POPUP, HELP_POPUP };
 
@@ -33,6 +33,7 @@ static const struct {
     { SEARCH_POPUP, MENU_STOP, L"&Stop", 0, 0 },
     { SEARCH_POPUP, MENU_CONTINUE, L"&Continue", 0, 0 },
     { SETTINGS_POPUP, MENU_INTERFACE, L"&Interface\x2026\tCtrl+,", FCONTROL, VK_OEM_COMMA },
+    { SETTINGS_POPUP, MENU_SEARCH_SETTINGS, L"&Search\x2026", 0, 0 },
     { HELP_POPUP, MENU_SYNTAX, L"&Syntax\tF1", 0, VK_F1 },
 };
 
@@ -78,7 +79,8 @@ static bool dispatch_menu(DrillMenu *menu, unsigned command) {
         return false;
     }
     UINT state = GetMenuState(menu->bar, FIRST_DRILL_COMMAND + command, MF_BYCOMMAND);
-    if (!(state & (MF_DISABLED | MF_GRAYED)) && (command != MENU_INTERFACE || menu->settings)) {
+    bool settings_command = command == MENU_INTERFACE || command == MENU_SEARCH_SETTINGS;
+    if (!(state & (MF_DISABLED | MF_GRAYED)) && (!settings_command || menu->settings)) {
         menu->dispatch(menu->context, (uint8_t)command);
         // The callback can synchronously detach the menu.
     }

@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "../src/adapters.h"
 
 static const char *stage = "startup";
 static bool use_msaa = true;
@@ -773,6 +774,98 @@ static void bind_window(void) {
     activate_main();
 }
 
+static const WCHAR search_pref_key[] = L"Software\\Drill\\Search";
+static const WCHAR page_enabled_name[] = L"LimitResultsPerPage";
+static const WCHAR page_size_name[] = L"ResultsPerPage";
+
+static void clear_paging_preferences(void) {
+    const WCHAR *const names[] = {page_enabled_name, page_size_name};
+    for (size_t i = 0; i < ARRAYSIZE(names); ++i) {
+        preserve_value(search_pref_key, names[i]);
+        LSTATUS result = RegDeleteKeyValueW(HKEY_CURRENT_USER, search_pref_key, names[i]);
+        REQUIRE(result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND);
+    }
+}
+
+static HWND open_search_settings(void) {
+    activate_main();
+    // Accessibility clients invoke this same native menu command by ID.
+    message(window, WM_COMMAND, FIRST_DRILL_COMMAND + MENU_SEARCH_SETTINGS, 0);
+    HWND panel = find_window(L"#32770", L"Search");
+    REQUIRE(GetWindow(panel, GW_OWNER) == window);
+    return panel;
+}
+
+static void enter_page_size(HWND panel, const WCHAR *input, const WCHAR *displayed) {
+    HWND field = control(panel, 6122, L"Edit");
+    click(field);
+    wait_for_focus(field);
+    message(field, EM_SETSEL, 0, (LPARAM)-1);
+    type_text(input);
+    expect_text(field, input);
+    key(VK_TAB, false);
+    wait_for_focus(control(panel, IDCANCEL, L"Button"));
+    expect_text(field, displayed);
+}
+
+static HWND paused_at(int count) {
+    HWND resume = control(window, 106, L"Button");
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    do {
+        if (IsWindowVisible(resume) && message(list, LVM_GETITEMCOUNT, 0, 0) == count) return resume;
+    } while (retry(deadline));
+    fail("search did not pause at the configured page size");
+    return NULL;
+}
+
+static void paging_settings(const WCHAR *executable) {
+    HWND panel = open_search_settings();
+    HWND enabled = control(panel, 6120, L"Button");
+    REQUIRE(message(enabled, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    expect_text(control(panel, 6122, L"Edit"), L"10000");
+    enter_page_size(panel, L"4294967295", L"4294967295");
+    enter_page_size(panel, L"4294967296", L"4294967295");
+    enter_page_size(panel, L"0", L"4294967295");
+    enter_page_size(panel, L"1.5", L"4294967295");
+    close_panel(panel);
+    DWORD size, bytes = sizeof(size);
+    REQUIRE(RegGetValueW(HKEY_CURRENT_USER, search_pref_key, page_size_name, RRF_RT_REG_DWORD,
+                         NULL, &size, &bytes) == ERROR_SUCCESS && size == MAXDWORD);
+
+    panel = open_search_settings();
+    expect_text(control(panel, 6122, L"Edit"), L"4294967295");
+    enter_page_size(panel, L"2", L"2");
+    close_panel(panel);
+    message(window, WM_CLOSE, 0, 0);
+    wait_for_exit();
+
+    launch(executable, root, false);
+    bind_window();
+    HWND resume = paused_at(2);
+    click(resume);
+    paused_at(4);
+    panel = open_search_settings();
+    enabled = control(panel, 6120, L"Button");
+    REQUIRE(message(enabled, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    click(enabled);
+    results(5);
+    REQUIRE(!IsWindowVisible(resume) && !IsWindowEnabled(control(panel, 6122, L"Edit")));
+    close_panel(panel);
+    message(window, WM_CLOSE, 0, 0);
+    wait_for_exit();
+
+    launch(executable, root, false);
+    bind_window();
+    results(5);
+    panel = open_search_settings();
+    enabled = control(panel, 6120, L"Button");
+    REQUIRE(message(enabled, BM_GETCHECK, 0, 0) == BST_UNCHECKED);
+    HWND field = control(panel, 6122, L"Edit");
+    REQUIRE(!IsWindowEnabled(field));
+    expect_text(field, L"2");
+    close_panel(panel);
+}
+
 static void check_first_bundle(const WCHAR *directory, const WCHAR *name, COLORREF color) {
     WCHAR expected[MAX_PATH];
     int n = swprintf(expected, ARRAYSIZE(expected), L"%ls\\%ls", directory, name);
@@ -887,6 +980,7 @@ int wmain(int argc, WCHAR **argv) {
     preserve_value(L"Software\\Drill\\Interface", L"MonospacedMetadataColumns");
     RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Drill\\Interface", L"HighlightMatchingText");
     RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Drill\\Interface", L"MonospacedMetadataColumns");
+    clear_paging_preferences();
     fixture();
     launch(argv[1], root, false);
     bind_window();
@@ -909,13 +1003,15 @@ int wmain(int argc, WCHAR **argv) {
     }
     stage = "settings and icon rendering";
     panels();
+    stage = "paging settings and Continue";
+    paging_settings(argv[1]);
     stage = "restoring window geometry";
     check_geometry(argv[1]);
     REQUIRE(launches() == 2);
     stage = "displaying macOS bundle icons";
     bundle_icons(argv[1]);
     if (use_msaa) CoUninitialize();
-    fputs("Native Windows search, selection, clipboard, sorting, result views, launch shortcuts, panels, geometry and bundle icons passed.\n",
+    fputs("Native Windows search, selection, clipboard, sorting, result views, launch shortcuts, panels, paging, geometry and bundle icons passed.\n",
           use_msaa ? stdout : stderr);
     return 0;
 }

@@ -470,6 +470,9 @@ static void window_menu_command(const void *context, uint8_t command) {
     case MENU_TABLE: case MENU_GRID: case MENU_LIST: case MENU_TREE:
         switch_view(ui, (enum DrillMenuCommand)command);
         break;
+    case MENU_SEARCH_SETTINGS:
+        drill_win_show_search_settings(ui->actions);
+        break;
     case MENU_INTERFACE: case MENU_SYNTAX:
         drill_win_show_panel(ui->actions, command == MENU_INTERFACE);
         break;
@@ -609,6 +612,11 @@ static LRESULT CALLBACK search_window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARA
     case DRILL_WM_SET_PREF:
         drill_win_set_preference(ui->actions, (unsigned)wp, (unsigned)lp);
         return 0;
+    case DRILL_WM_SET_PAGING: {
+        DWORD size = drill_win_set_paging(ui->actions, (unsigned)wp, (DWORD)lp);
+        update_window(ui);
+        return (LRESULT)size;
+    }
     case DRILL_WM_PANEL_CLOSED:
         drill_win_panel_closed(ui->actions, (HWND)wp);
         return 0;

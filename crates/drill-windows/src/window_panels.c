@@ -10,7 +10,8 @@
 enum {
     PANEL_AUTO = 6101, PANEL_LIGHT, PANEL_DARK, PANEL_EXE, PANEL_APPIMAGE,
     PANEL_SYNTAX, PANEL_DETAILS, PANEL_GLOB_LINK, PANEL_REGEX_LINK,
-    PANEL_APPEARANCE_LABEL, PANEL_ICONS_LABEL, PANEL_HIGHLIGHT, PANEL_MONOSPACE, PANEL_DISPLAY_LABEL
+    PANEL_APPEARANCE_LABEL, PANEL_ICONS_LABEL, PANEL_HIGHLIGHT, PANEL_MONOSPACE, PANEL_DISPLAY_LABEL,
+    PANEL_PAGE_ENABLED = 6120, PANEL_PAGE_SIZE_LABEL, PANEL_PAGE_SIZE
 };
 
 static const WCHAR panel_syntax[] =
@@ -131,6 +132,8 @@ void drill_panel_apply(HWND dialog, bool dark) {
             SetWindowTheme(child, dark ? L"" : NULL, dark ? L"" : NULL);
         }
     }
+    HWND page_enabled = GetDlgItem(dialog, PANEL_PAGE_ENABLED);
+    if (page_enabled) SetWindowTheme(page_enabled, dark ? L"" : NULL, dark ? L"" : NULL);
     RedrawWindow(dialog, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
 }
 
@@ -143,6 +146,14 @@ static void panel_toggle_details(HWND dialog) {
     SetWindowTextW(edit, full);
     panel_layout(dialog);
     SendMessageW(edit, EM_LINESCROLL, 0, more ? SendMessageW(edit, EM_GETLINECOUNT, 0, 0) : 0);
+}
+
+static INT_PTR panel_background(HWND dialog, HDC dc) {
+    if (!GetWindowLongPtrW(dialog, DWLP_USER)) return FALSE;
+    SetTextColor(dc, RGB(242, 242, 242));
+    SetBkColor(dc, RGB(32, 32, 32));
+    SetDCBrushColor(dc, RGB(32, 32, 32));
+    return (INT_PTR)GetStockObject(DC_BRUSH);
 }
 
 static INT_PTR CALLBACK drill_panel_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
@@ -176,14 +187,7 @@ static INT_PTR CALLBACK drill_panel_proc(HWND dialog, UINT message, WPARAM wp, L
     case WM_CTLCOLORDLG:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
-        if (GetWindowLongPtrW(dialog, DWLP_USER)) {
-            HDC dc = (HDC)wp;
-            SetTextColor(dc, RGB(242, 242, 242));
-            SetBkColor(dc, RGB(32, 32, 32));
-            SetDCBrushColor(dc, RGB(32, 32, 32));
-            return (INT_PTR)GetStockObject(DC_BRUSH);
-        }
-        break;
+        return panel_background(dialog, (HDC)wp);
     case WM_COMMAND: {
         int id = LOWORD(wp);
         if (id == IDCANCEL) {
@@ -226,13 +230,15 @@ static INT_PTR CALLBACK drill_panel_proc(HWND dialog, UINT message, WPARAM wp, L
     return FALSE;
 }
 
-HWND drill_panel_show(HWND owner, HWND previous, bool settings,
-                      const DWORD prefs[WIN_PREF_COUNT], bool dark) {
-    if (previous && IsWindow(previous)) {
-        ShowWindow(previous, IsIconic(previous) ? SW_RESTORE : SW_SHOW);
-        SetForegroundWindow(previous);
-        return previous;
-    }
+static bool panel_raise(HWND dialog) {
+    if (!dialog || !IsWindow(dialog)) return false;
+    ShowWindow(dialog, IsIconic(dialog) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(dialog);
+    return true;
+}
+
+static HWND panel_create(HWND owner, bool settings, SHORT width, SHORT height,
+                         DLGPROC procedure, LPARAM initial) {
     // Standard dialog template followed by its variable-length WORD fields.
     DECLSPEC_ALIGN(4) struct {
         DLGTEMPLATE dialog;
@@ -241,15 +247,25 @@ HWND drill_panel_show(HWND owner, HWND previous, bool settings,
     } layout = { {0}, 0, 0, 0, 9, L"Segoe UI" };
     layout.dialog.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_CENTER | DS_SETFONT |
         (settings ? DS_MODALFRAME : WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
-    layout.dialog.cx = settings ? 244 : 318;
-    layout.dialog.cy = settings ? 171 : 305;
-    DrillPanelInit initial = { settings, dark, false, prefs };
-    HWND dialog = CreateDialogIndirectParamW(GetModuleHandleW(NULL), &layout.dialog, owner,
-                                             drill_panel_proc, (LPARAM)&initial);
-    if (dialog && !initial.created) {
+    layout.dialog.cx = width;
+    layout.dialog.cy = height;
+    return CreateDialogIndirectParamW(GetModuleHandleW(NULL), &layout.dialog, owner, procedure, initial);
+}
+
+static HWND panel_finish(HWND dialog, bool created) {
+    if (dialog && !created) {
         DestroyWindow(dialog);
         return NULL;
     }
     if (dialog) ShowWindow(dialog, SW_SHOW);
     return dialog;
+}
+
+HWND drill_panel_show(HWND owner, HWND previous, bool settings,
+                      const DWORD prefs[WIN_PREF_COUNT], bool dark) {
+    if (panel_raise(previous)) return previous;
+    DrillPanelInit initial = { settings, dark, false, prefs };
+    HWND dialog = panel_create(owner, settings, settings ? 244 : 318, settings ? 171 : 305,
+                               drill_panel_proc, (LPARAM)&initial);
+    return panel_finish(dialog, initial.created);
 }

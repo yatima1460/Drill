@@ -13,10 +13,11 @@ HWND drill_panel_show(HWND owner, HWND previous, bool settings,
 void drill_panel_apply(HWND panel, bool dark);
 
 struct DrillWinActions {
-    HWND owner, settings, help;
+    HWND owner, settings, help, search_settings;
     DrillModel *model;
     DrillWinIcons *icons;
     DWORD prefs[WIN_PREF_COUNT];
+    DrillWinPaging paging;
     bool dark;
 };
 
@@ -26,12 +27,44 @@ void drill_win_show_panel(DrillWinActions *actions, bool settings) {
     if (!*panel) win_action_error(actions->owner, E_FAIL, L"Could not open the window");
 }
 
+void drill_win_show_search_settings(DrillWinActions *actions) {
+    actions->search_settings = drill_search_settings_show(actions->owner, actions->search_settings,
+                                                          actions->paging.enabled, actions->paging.size,
+                                                          actions->dark);
+    if (!actions->search_settings) win_action_error(actions->owner, E_FAIL, L"Could not open the window");
+}
+
+static void win_apply_paging(DrillWinActions *actions) {
+    drill_model_set_page_size(actions->model, actions->paging.enabled ? actions->paging.size : 0);
+}
+
+DWORD drill_win_set_paging(DrillWinActions *actions, unsigned key, DWORD value) {
+    if (!actions) return DRILL_DEFAULT_PAGE_SIZE;
+    const WCHAR *name = NULL;
+    if (key == DRILL_PAGE_ENABLED && value <= 1 && actions->paging.enabled != (value != 0)) {
+        actions->paging.enabled = value != 0;
+        name = win_page_enabled_name;
+    } else if (key == DRILL_PAGE_SIZE && value != 0 && actions->paging.size != value) {
+        actions->paging.size = value;
+        name = win_page_size_name;
+    }
+    DWORD size = actions->paging.size;
+    if (name) {
+        win_apply_paging(actions);
+        LSTATUS saved = win_write_paging(name, value);
+        if (saved != ERROR_SUCCESS) win_action_error(actions->owner, HRESULT_FROM_WIN32(saved), L"Could not save the preference");
+    }
+    return size;
+}
+
 DrillWinActions *drill_win_actions_create(HWND owner, DrillModel *model, HWND table, HWND tree) {
     DrillWinActions *actions = calloc(1, sizeof(*actions));
     if (!actions) return NULL;
     actions->owner = owner;
     actions->model = model;
     win_load_prefs(actions->prefs);
+    actions->paging = win_load_paging();
+    win_apply_paging(actions);
     actions->icons = drill_win_icons_create(owner, table, tree, model);
     drill_win_refresh_theme(actions);
     return actions;
@@ -41,6 +74,7 @@ void drill_win_actions_destroy(DrillWinActions *actions) {
     if (!actions) return;
     if (actions->settings) DestroyWindow(actions->settings);
     if (actions->help) DestroyWindow(actions->help);
+    if (actions->search_settings) DestroyWindow(actions->search_settings);
     if (actions->icons) drill_win_icons_destroy(actions->icons);
     free(actions);
 }
@@ -56,6 +90,7 @@ void drill_win_refresh_theme(DrillWinActions *actions) {
     actions->dark = dark;
     drill_panel_apply(actions->settings, dark);
     drill_panel_apply(actions->help, dark);
+    drill_panel_apply(actions->search_settings, dark);
 }
 
 void drill_win_set_preference(DrillWinActions *actions, unsigned key, unsigned value) {
@@ -73,12 +108,14 @@ void drill_win_panel_closed(DrillWinActions *actions, HWND panel) {
     if (!actions) return;
     if (actions->help == panel) actions->help = NULL;
     if (actions->settings == panel) actions->settings = NULL;
+    if (actions->search_settings == panel) actions->search_settings = NULL;
 }
 
 bool drill_win_dialog_message(DrillWinActions *actions, MSG *message) {
     if (!actions) return false;
     HWND root = GetAncestor(message->hwnd, GA_ROOT);
-    return root && (root == actions->settings || root == actions->help) && IsDialogMessageW(root, message);
+    return root && (root == actions->settings || root == actions->help || root == actions->search_settings) &&
+           IsDialogMessageW(root, message);
 }
 
 int drill_win_icon(DrillWinActions *actions, uint64_t id, bool large) {

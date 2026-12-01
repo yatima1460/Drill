@@ -11,11 +11,16 @@ enum { DRILL_DWM_DARK_TITLE = 20 };
 #define DRILL_WM_PREFERENCES  (WM_APP + 41)
 #define DRILL_WM_SET_PREF     (WM_APP + 42)
 #define DRILL_WM_PANEL_CLOSED (WM_APP + 43)
+#define DRILL_WM_SET_PAGING   (WM_APP + 44)
+
+enum { DRILL_PAGE_ENABLED, DRILL_PAGE_SIZE };
 
 typedef struct DrillWinActions DrillWinActions;
 DrillWinActions *drill_win_actions_create(HWND owner, DrillModel *model, HWND table, HWND tree);
 void drill_win_actions_destroy(DrillWinActions *actions);
 void drill_win_show_panel(DrillWinActions *actions, bool settings);
+void drill_win_show_search_settings(DrillWinActions *actions);
+DWORD drill_win_set_paging(DrillWinActions *actions, unsigned key, DWORD value);
 void drill_win_open(DrillWinActions *actions, uint64_t id);
 void drill_win_copy_path(DrillWinActions *actions, uint64_t id);
 void drill_win_context(DrillWinActions *actions, uint64_t id, POINT screen, bool apps);

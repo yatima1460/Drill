@@ -181,6 +181,31 @@ static void win_load_prefs(DWORD values[WIN_PREF_COUNT]) {
     }
 }
 
+static const WCHAR win_search_pref_key[] = L"Software\\Drill\\Search";
+static const WCHAR win_page_enabled_name[] = L"LimitResultsPerPage";
+static const WCHAR win_page_size_name[] = L"ResultsPerPage";
+
+typedef struct {
+    bool enabled;
+    DWORD size;
+} DrillWinPaging;
+
+static DrillWinPaging win_load_paging(void) {
+    DrillWinPaging paging = {true, DRILL_DEFAULT_PAGE_SIZE};
+    DWORD value;
+    if (win_read_dword(win_search_pref_key, win_page_enabled_name, &value) && value <= 1) {
+        paging.enabled = value != 0;
+    }
+    if (win_read_dword(win_search_pref_key, win_page_size_name, &value) && value != 0) {
+        paging.size = value;
+    }
+    return paging;
+}
+
+static LSTATUS win_write_paging(const WCHAR *name, DWORD value) {
+    return RegSetKeyValueW(HKEY_CURRENT_USER, win_search_pref_key, name, REG_DWORD, &value, sizeof(value));
+}
+
 static bool win_resolve_dark(DWORD preference) {
     HIGHCONTRASTW contrast = {0};
     contrast.cbSize = sizeof(contrast);
