@@ -124,6 +124,7 @@ void drill_gtk_show_search_settings(DrillGtkSearchSettings *settings) {
     gtk_entry_set_width_chars(GTK_ENTRY(spin), 10);
     gtk_entry_set_max_width_chars(GTK_ENTRY(spin), 10);
     gtk_label_set_mnemonic_widget(GTK_LABEL(label), spin);
+    atk_object_set_name(gtk_widget_get_accessible(spin), gtk_label_get_text(GTK_LABEL(label)));
     gtk_box_pack_start(GTK_BOX(row), label, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(row), spin, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(content), row, FALSE, FALSE, 0);

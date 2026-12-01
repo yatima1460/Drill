@@ -369,6 +369,8 @@ def test(binary):
                 process.wait()
         from linux_geometry import check_geometry
         check_geometry(binary, root, env, xdotool, wait)
+        from linux_search_settings import check_search_settings
+        check_search_settings(binary, root, env, Window, xdotool, wait)
 
 
 if __name__ == "__main__":
