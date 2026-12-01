@@ -303,6 +303,7 @@ final class SearchModel: ObservableObject {
     private func start() {
         let apps = mode == .apps
         let cache = apps ? nil : discoveryCache
+        let searchInsidePhotosLibraries = self.searchInsidePhotosLibraries
         let additional = additionalRoots.reduce(into: Data()) { $0.append($1) }
         handle = additional.withUnsafeBytes { buffer in
             let paths = buffer.bindMemory(to: UInt8.self)
