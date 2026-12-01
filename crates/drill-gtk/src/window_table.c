@@ -15,6 +15,7 @@ struct TreeEntry {
     GtkTreeIter iter;
     TreeSiblings children;
     gint sibling_index;
+    bool collapsed;
 };
 
 typedef struct {
@@ -39,7 +40,7 @@ struct DrillGtkTable {
     DrillHighlightQuery *query;
     DrillGtkViewMode mode;
     int count, sort_column, grid_first, grid_last;
-    bool ascending, applying, apps;
+    bool ascending, applying, apps, expanding_tree;
     uint64_t first_press, tree_revision, tree_order_revision, grid_revision;
     GdkRGBA alternate;
 };
@@ -131,7 +132,7 @@ static GtkTreePath *next_tree_path(DrillGtkTable *table, GtkTreePath *path, int 
                 return next;
         } while (gtk_tree_path_up(next) && gtk_tree_path_get_depth(next) > 0);
         gtk_tree_path_free(next);
-        return gtk_tree_path_copy(path);
+        return NULL;
     }
     GtkTreeIter previous = iter;
     if (!gtk_tree_model_iter_previous(model, &previous)) {
@@ -153,6 +154,13 @@ void drill_gtk_table_move(DrillGtkTable *table, int offset) {
     g_autoptr(GtkTreePath) next = NULL;
     if (table->mode == DRILL_GTK_TREE) {
         next = next_tree_path(table, current, offset);
+        while (next && !path_id(table, next, false)) {
+            GtkTreePath *candidate = next_tree_path(table, next, offset);
+            gtk_tree_path_free(next);
+            next = candidate;
+        }
+        if (!next && offset > 0)
+            return;
     } else if (table->count) {
         int position = current ? gtk_tree_path_get_indices(current)[0] : -1;
         position = CLAMP(position + offset, -1, table->count - 1);
@@ -445,6 +453,56 @@ static void add_column(DrillGtkTable *table, GtkTreeView *view, unsigned field,
     gtk_tree_view_append_column(view, column);
 }
 
+static TreeEntry *tree_entry(DrillGtkTable *table, GtkTreeIter *iter) {
+    uint64_t id;
+    gtk_tree_model_get(GTK_TREE_MODEL(table->hierarchy), iter, NODE_ID, &id, -1);
+    return g_hash_table_lookup(table->nodes, &id);
+}
+
+static bool expand_tree_node(DrillGtkTable *table, TreeEntry *entry) {
+    if (entry->collapsed)
+        return false;
+    g_autoptr(GtkTreePath) path = gtk_tree_model_get_path(GTK_TREE_MODEL(table->hierarchy), &entry->iter);
+    return gtk_tree_view_expand_row(table->tree, path, FALSE);
+}
+
+static void tree_row_collapsed(GtkTreeView *view G_GNUC_UNUSED, GtkTreeIter *iter,
+                               GtkTreePath *path G_GNUC_UNUSED, DrillGtkTable *table) {
+    TreeEntry *entry = tree_entry(table, iter);
+    if (entry)
+        entry->collapsed = true;
+}
+
+static void tree_row_expanded(GtkTreeView *view G_GNUC_UNUSED, GtkTreeIter *iter,
+                              GtkTreePath *path G_GNUC_UNUSED, DrillGtkTable *table) {
+    TreeEntry *entry = tree_entry(table, iter);
+    if (!entry)
+        return;
+    entry->collapsed = false;
+    if (table->expanding_tree)
+        return;
+
+    // Descendants added while this branch was closed have never been visible.
+    // Restore their automatic disclosure, except where the user closed a row.
+    table->expanding_tree = true;
+    GQueue branches = G_QUEUE_INIT;
+    g_queue_push_tail(&branches, entry);
+    GtkTreeModel *model = GTK_TREE_MODEL(table->hierarchy);
+    while ((entry = g_queue_pop_head(&branches))) {
+        GtkTreeIter child;
+        if (!gtk_tree_model_iter_children(model, &child, &entry->iter))
+            continue;
+        do {
+            if (gtk_tree_model_iter_has_child(model, &child)) {
+                TreeEntry *branch = tree_entry(table, &child);
+                if (branch && expand_tree_node(table, branch))
+                    g_queue_push_tail(&branches, branch);
+            }
+        } while (gtk_tree_model_iter_next(model, &child));
+    }
+    table->expanding_tree = false;
+}
+
 static void connect_input(DrillGtkTable *table, GtkWidget *view, const char *name) {
     atk_object_set_name(gtk_widget_get_accessible(view), name);
     gtk_widget_set_has_tooltip(view, TRUE);
@@ -518,6 +576,8 @@ DrillGtkTable *drill_gtk_table_new(GtkTreeView *view, GtkWidget *entry,
     connect_input(table, GTK_WIDGET(view), "Search results");
     connect_input(table, GTK_WIDGET(table->grid), "Search results grid");
     connect_input(table, GTK_WIDGET(table->tree), "Search results tree");
+    g_signal_connect(table->tree, "row-expanded", G_CALLBACK(tree_row_expanded), table);
+    g_signal_connect(table->tree, "row-collapsed", G_CALLBACK(tree_row_collapsed), table);
     g_signal_connect(view, "style-updated", G_CALLBACK(style_updated), table);
     style_updated(GTK_WIDGET(view), table);
     drill_gtk_table_display_changed(table);
@@ -609,6 +669,8 @@ static void place_tree_node(DrillGtkTable *table, const DrillTreeNode *node, GHa
         siblings->last = entry;
         g_hash_table_insert(table->nodes, &entry->id, entry);
         set_tree_result(table, entry, node);
+        if (parent && siblings->count == 1)
+            expand_tree_node(table, parent);
     } else if (entry->row_id != node->row_id) {
         set_tree_result(table, entry, node);
     }

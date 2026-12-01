@@ -209,6 +209,19 @@ def check_views(window, root, first, second):
     wait("descending table restored", window.names, [second, first])
     wait("selection survives restoring table order", window.selected, [1])
 
+    window.set_view("Tree")
+    window.query("drill_native_unique*.txt")
+    wait("fresh tree starts without a selection", tree_selected, [])
+    wait("fresh tree discloses results without input", lambda: visible_tree_names()[-2:], [second, first])
+    for key, selected in (
+        ("Down", [second]), ("Down", [first]), ("Up", [second]), ("Up", []),
+        ("Down", [second]), ("Down", [first]),
+    ):
+        xdotool("key", key)
+        wait(f"search entry {key} crosses only actionable tree results", tree_selected, selected)
+    window.set_view("Table")
+    wait("tree keyboard selection follows the result back to table", window.selected, [1])
+
 
 def check_display_preferences(window, config_path):
     api = window.desktop
