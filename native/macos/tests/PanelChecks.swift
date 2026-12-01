@@ -229,6 +229,21 @@ func exerciseSearchSettings() throws {
             try waitForFiles([packageName, outside], in: driver)
         }
     }
+
+    let pagedModel = SearchModel(root: root, defaults: defaults, pageSize: 1)
+    let pagedWindow = makeSearchWindow(model: pagedModel, accessibilityEnabled: true)
+    defer { pagedWindow.close() }
+    let pagedDriver = WindowDriver(window: pagedWindow)
+    pagedModel.query = "needle"
+    try require(pagedModel.isSearching, "The fixture query must be active before changing the setting")
+    pagedModel.setSearchInsidePhotosLibraries(true)
+    try pagedDriver.wait("Enabling Photos search must restart the active query and reach a page boundary") {
+        pagedModel.canContinue && pagedModel.rows.count == 1
+    }
+    pagedModel.setSearchInsidePhotosLibraries(false)
+    try pagedDriver.wait("Disabling Photos search must replace the paused scan and discard its queued hit") {
+        pagedModel.phase == .finished && pagedModel.rows.map(\.name) == [outside]
+    }
 }
 
 @MainActor
