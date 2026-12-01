@@ -1591,11 +1591,7 @@ mod tests {
     }
 
     fn collect_priority_fixture_names(root: &Path, search_roots: &[&str]) -> Vec<String> {
-        let ctx = Arc::new(priority::PriorityContext::with_policy(
-            Some(root),
-            &[],
-            priority::PlatformPolicy::current(),
-        ));
+        let ctx = Arc::new(priority::PriorityContext::with_native_home(Some(root), &[]));
         collect_names(&Search::start_with_config(
             SearchQuery::parse("needle"),
             search_roots.iter().map(|path| root.join(path)).collect(),
