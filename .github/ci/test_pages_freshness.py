@@ -32,6 +32,20 @@ class PagesFreshness(unittest.TestCase):
             ["bash", str(SCRIPT)], cwd=checkout, env=env, text=True, capture_output=True,
         )
 
+    def test_static_release_inputs_are_always_checked(self):
+        for path in ("tools/website-ci/render-release.py", ".github/ci/latest-release.py"):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as directory:
+                main = Path(directory) / "main"
+                checkout = Path(directory) / "checkout"
+                self.git(directory, "init", "-b", "main", str(main))
+                self.commit(main, path, "Artifact input")
+                self.git(directory, "clone", str(main), str(checkout))
+                self.assertEqual(self.verify_deploy(checkout).returncode, 0)
+                self.commit(main, path, "New main input")
+                result = self.verify_deploy(checkout)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("A newer version of the site is already on main.", result.stderr)
+
     def test_deployment_freshness(self):
         with tempfile.TemporaryDirectory() as directory:
             main = Path(directory) / "main"

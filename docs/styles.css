@@ -4,7 +4,6 @@
   --ink-muted: #575757;
   --line: #ddddda;
   --card: #ffffff;
-  --brand: #1e1e1e;
 }
 
 * {
@@ -148,21 +147,8 @@ body {
   font-weight: 400;
 }
 
-.download-current-row {
-  background: #fffbe8;
-}
-
-.download-current-row > th {
-  box-shadow: inset 3px 0 var(--brand);
-}
-
-.download-current-os {
-  color: var(--ink);
-  font-weight: 700;
-}
-
 .download-cell,
-.download-options:not([hidden]) {
+.download-options {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
@@ -510,4 +496,51 @@ code {
   .footer {
     grid-template-columns: auto 1fr auto;
   }
+}
+
+.documentation-page {
+  grid-template-rows: auto 1fr;
+}
+
+.docs-navigation {
+  display: flex;
+  gap: 1rem;
+  width: min(1080px, 92vw);
+  margin: 0.8rem auto 0;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.docs-navigation a,
+.documentation a {
+  color: var(--ink);
+  text-underline-offset: 0.15em;
+}
+
+.documentation {
+  align-self: start;
+  overflow-wrap: anywhere;
+}
+
+.documentation img {
+  max-width: 100%;
+}
+
+.documentation :not(pre) > code {
+  padding: 0.1em 0.2em;
+  color: var(--ink);
+  background: var(--card);
+  border-radius: 3px;
+}
+
+.documentation table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.documentation :is(th, td) {
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--line);
 }

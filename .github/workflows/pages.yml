@@ -36,3 +36,5 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/publish-pages
         id: deployment
+        with:
+          release-fingerprint: ${{ needs.build.outputs.release_fingerprint }}

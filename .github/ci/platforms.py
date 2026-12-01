@@ -106,10 +106,12 @@ PUSH_PATHS = {
     "website": WEBSITE_TOOL_PATHS,
     "pages": (
         "docs/**",
+        *WEBSITE_TOOL_PATHS,
         ".github/workflows/pages.yml",
         ".github/workflows/pages-build.yml",
         ".github/actions/publish-pages/**",
         ".github/ci/check-pages-main.sh",
+        ".github/ci/latest-release.py",
     ),
 }
 

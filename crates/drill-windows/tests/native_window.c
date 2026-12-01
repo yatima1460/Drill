@@ -227,8 +227,14 @@ static HWND control(HWND parent, int id, const WCHAR *expected) {
 
 static LRESULT message(HWND target, UINT id, WPARAM w, LPARAM l) {
     DWORD_PTR result = 0;
-    REQUIRE(SendMessageTimeoutW(target, id, w, l, SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                                3000, &result));
+    if (!SendMessageTimeoutW(target, id, w, l, SMTO_ABORTIFHUNG | SMTO_BLOCK, 3000, &result)) {
+        DWORD error = GetLastError();
+        char details[96];
+        snprintf(details, sizeof(details), "SendMessageTimeoutW failed for message 0x%04x on window %p",
+                 id, (void *)target);
+        SetLastError(error);
+        fail(details);
+    }
     return (LRESULT)result;
 }
 
@@ -797,15 +803,21 @@ static void filter_and_launch(void) {
 }
 
 static HWND open_settings(void) {
-    activate_main();
-    key(VK_OEM_COMMA, true);
+    if (use_msaa) {
+        activate_main();
+        key(VK_OEM_COMMA, true);
+    } else {
+        message(window, WM_COMMAND, FIRST_DRILL_COMMAND + MENU_INTERFACE, 0);
+    }
     HWND panel = find_window(L"#32770", L"Interface");
     REQUIRE(GetWindow(panel, GW_OWNER) == window);
     return panel;
 }
 
 static void close_panel(HWND panel) {
-    click(control(panel, IDCANCEL, L"Button"));
+    HWND close = control(panel, IDCANCEL, L"Button");
+    if (use_msaa) click(close);
+    else REQUIRE(PostMessageW(panel, WM_COMMAND, IDCANCEL, 0));
     ULONGLONG deadline = GetTickCount64() + 5000;
     while (IsWindow(panel)) REQUIRE(retry(deadline));
     REQUIRE(IsWindowVisible(window));
@@ -875,16 +887,21 @@ static void search_fixture(const WCHAR *query, int count) {
     selected(-1);
 }
 
+static void activate_panel_button(HWND button) {
+    if (use_msaa) click(button);
+    else message(button, BM_CLICK, 0, 0);
+}
+
 static void uncheck_display_preference(HWND checkbox) {
     REQUIRE(message(checkbox, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    if (use_msaa) click(checkbox);
-    else message(checkbox, BM_CLICK, 0, 0);
+    activate_panel_button(checkbox);
     ULONGLONG deadline = GetTickCount64() + 5000;
     while (message(checkbox, BM_GETCHECK, 0, 0) != BST_UNCHECKED) REQUIRE(retry(deadline));
 }
 
 static void panels(void) {
     search_fixture(L"green test icon.exe", 1);
+    stage = "opening Interface and checking preference controls";
     HWND settings = open_settings();
     HWND check = control(settings, 6104, L"Button");
     expect_text(check, L"Show EXE icons");
@@ -893,32 +910,47 @@ static void panels(void) {
     HWND monospace = control(settings, 6113, L"Button");
     expect_text(highlight, L"Highlight matching text");
     expect_text(monospace, L"Right-align Size and Date in a monospaced font");
+    stage = "unchecking Highlight matching text";
     uncheck_display_preference(highlight);
+    stage = "unchecking Right-align Size and Date in a monospaced font";
     uncheck_display_preference(monospace);
+    stage = "closing Interface after changing display preferences";
     bool checked = message(check, BM_GETCHECK, 0, 0) == BST_CHECKED;
     close_panel(settings);
+    stage = "checking the icon rendered with the initial Show EXE icons preference";
     expect_icon(RGB(0, 255, 0), checked);
     // Exercise both directions without starting a new query or replacing its row.
     for (int i = 0; i < 2; ++i) {
+        stage = "reopening Interface for Show EXE icons";
         settings = open_settings();
         check = control(settings, 6104, L"Button");
-        click(check);
+        stage = checked ? "unchecking Show EXE icons" : "checking Show EXE icons";
+        activate_panel_button(check);
         checked = !checked;
         ULONGLONG deadline = GetTickCount64() + 5000;
         while ((message(check, BM_GETCHECK, 0, 0) == BST_CHECKED) != checked) REQUIRE(retry(deadline));
+        stage = "closing Interface after changing Show EXE icons";
         close_panel(settings);
+        stage = checked ? "checking the rendered embedded icon" : "checking the rendered fallback icon";
         expect_icon(RGB(0, 255, 0), checked);
     }
-    activate_main();
-    key(VK_F1, false);
+    stage = "opening Search syntax and checking its controls";
+    if (use_msaa) {
+        activate_main();
+        key(VK_F1, false);
+    } else {
+        message(window, WM_COMMAND, FIRST_DRILL_COMMAND + MENU_SYNTAX, 0);
+    }
     HWND help = find_window(L"#32770", L"Search syntax");
     REQUIRE(GetWindow(help, GW_OWNER) == window);
     REQUIRE(message(control(help, 6106, L"Edit"), WM_GETTEXTLENGTH, 0, 0) > 0);
     HWND reference = control(help, 6109, L"Button");
     REQUIRE(!IsWindowVisible(reference));
-    click(control(help, 6107, L"Button"));
+    stage = "expanding More pattern syntax";
+    activate_panel_button(control(help, 6107, L"Button"));
     ULONGLONG deadline = GetTickCount64() + 5000;
     while (!IsWindowVisible(reference)) REQUIRE(retry(deadline));
+    stage = "closing Search syntax";
     close_panel(help);
 }
 
