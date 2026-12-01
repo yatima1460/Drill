@@ -479,7 +479,14 @@ static void select_view(int view) {
     static const WORD keys[] = {'T', 'G', 'L', 'R'};
     MENUBARINFO bounds = {0};
     bounds.cbSize = sizeof(bounds);
-    REQUIRE(GetMenuBarInfo(window, OBJID_MENU, 3, &bounds));
+    bool have_geometry = GetMenuBarInfo(window, OBJID_MENU, 3, &bounds) && !IsRectEmpty(&bounds.rcBar);
+    if (!have_geometry && !use_msaa) {
+        // Wine may omit menu geometry for another process. Use the same
+        // Win32 command ID as User32 delivers for menu activation.
+        message(window, WM_COMMAND, (WPARAM)(0x4001 + MENU_TABLE + view), 0);
+        return;
+    }
+    REQUIRE(have_geometry);
     POINT center = {(bounds.rcBar.left + bounds.rcBar.right) / 2,
                     (bounds.rcBar.top + bounds.rcBar.bottom) / 2};
     click_point(window, center);
