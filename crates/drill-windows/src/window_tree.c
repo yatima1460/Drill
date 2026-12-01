@@ -35,6 +35,24 @@ static void show_tree_selection(DrillWindow *ui, int index) {
     show_tree_row(ui, id_at(ui, index));
 }
 
+static void choose_visible_tree_row(DrillWindow *ui, bool down) {
+    HTREEITEM item = TreeView_GetSelection(ui->tree);
+    UINT direction = down ? TVGN_NEXTVISIBLE : TVGN_PREVIOUSVISIBLE;
+    if (item) item = TreeView_GetNextItem(ui->tree, item, direction);
+    else if (down) item = TreeView_GetRoot(ui->tree);
+    for (; item; item = TreeView_GetNextItem(ui->tree, item, direction)) {
+        DrillTreeSlot *slot = tree_slot(ui, item);
+        if (!slot || !slot->row) continue;
+        drill_select(ui->model, slot->row);
+        ui->syncing = true;
+        TreeView_SelectItem(ui->tree, item);
+        TreeView_EnsureVisible(ui->tree, item);
+        ui->syncing = false;
+        return;
+    }
+    if (!down) choose_index(ui, -1);
+}
+
 static void reset_tree(DrillWindow *ui) {
     bool syncing = ui->syncing;
     ui->syncing = true;

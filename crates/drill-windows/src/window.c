@@ -401,8 +401,12 @@ static LRESULT CALLBACK control_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, 
                 return 0;
             }
             if (hwnd == ui->query && (wp == VK_DOWN || wp == VK_UP)) {
-                int count = ListView_GetItemCount(ui->table);
-                choose_index(ui, wp == VK_DOWN ? min(count - 1, index + 1) : max(-1, index - 1));
+                if (ui->view == MENU_TREE) {
+                    choose_visible_tree_row(ui, wp == VK_DOWN);
+                } else {
+                    int count = ListView_GetItemCount(ui->table);
+                    choose_index(ui, wp == VK_DOWN ? min(count - 1, index + 1) : max(-1, index - 1));
+                }
                 return 0;
             }
             if (hwnd == result_control(ui) && wp == VK_UP &&

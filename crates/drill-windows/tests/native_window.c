@@ -524,6 +524,17 @@ static void test_result_views(void) {
     copy_and_expect(paths[1]);
     message(tree, TVM_EXPAND, TVE_COLLAPSE, parent);
     REQUIRE(!(message(tree, TVM_GETITEMSTATE, (WPARAM)parent, TVIS_EXPANDED) & TVIS_EXPANDED));
+    key('F', true);
+    wait_for_focus(edit);
+    key(VK_DOWN, false);
+    key(VK_UP, false);
+    expect_text(edit, L"win-native");
+    REQUIRE(!(message(tree, TVM_GETITEMSTATE, (WPARAM)parent, TVIS_EXPANDED) & TVIS_EXPANDED));
+    wait_for_focus(edit);
+    key(VK_TAB, false);
+    wait_for_focus(combo);
+    key(VK_TAB, false);
+    wait_for_focus(tree);
     message(tree, TVM_EXPAND, TVE_EXPAND, parent);
     REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)parent, TVIS_EXPANDED) & TVIS_EXPANDED);
     message(tree, TVM_SELECTITEM, TVGN_CARET, item);
