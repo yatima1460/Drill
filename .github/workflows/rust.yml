@@ -553,6 +553,7 @@ jobs:
   release-website:
     name: Refresh the release website
     needs: release
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
