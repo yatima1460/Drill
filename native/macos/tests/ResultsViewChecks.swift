@@ -1,0 +1,145 @@
+import AppKit
+
+@MainActor
+private func descendant<T: NSView>(of type: T.Type, in view: NSView?) -> T? {
+    guard let view else { return nil }
+    if let match = view as? T { return match }
+    return view.subviews.lazy.compactMap { descendant(of: type, in: $0) }.first
+}
+
+@MainActor
+func exerciseResultViews() throws {
+    let suite = "drill-results-test-\(UUID())"
+    guard let defaults = UserDefaults(suiteName: suite) else { throw WindowFailure("Missing test defaults") }
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    var opened: [URL] = []
+    let model = SearchModel(root: FileManager.default.temporaryDirectory, openURL: { opened.append($0) })
+    let window = makeSearchWindow(model: model, defaults: defaults, accessibilityEnabled: true)
+    defer { window.close() }
+    let driver = WindowDriver(window: window)
+    model.query = "cafe app"
+    model.stop()
+    let prefix = Data("/drill-layout-fixture/".utf8)
+    func sample(_ name: String, directory: Bool, parent: Data = Data()) -> SearchRow {
+        let path = prefix + parent + Data(name.utf8)
+        return SearchRow(url: URL(fileURLWithPath: String(decoding: path, as: UTF8.self)), path: path,
+                         name: name, rank: 2, isDirectory: directory, size: 1024,
+                         modifiedSeconds: 160_000, modifiedNanos: 0)
+    }
+    let app = sample("Café.ApP", directory: true)
+    let file = sample("Café App.app", directory: false)
+    let nested = sample("Café other.app", directory: false, parent: Data([0xff, 0x2f]))
+    let sibling = sample("Café another.app", directory: false, parent: Data([0xfe, 0x2f]))
+    model.append([app, file, nested, sibling])
+    model.selection = app.path
+    let rowRevision = model.rowsRevision
+    try require(sample(".app", directory: true).displayName(showingAppExtensions: false) == ".app"
+                && sample("Café.app.txt", directory: true).displayName(showingAppExtensions: false) == "Café.app.txt",
+                "Only a terminal app extension following a nonempty directory name should be hidden")
+
+    func table() -> NSTableView? { window.contentView.flatMap { resultsTable(in: $0) } }
+    func label(_ table: NSTableView?, _ row: Int, _ column: Int = 0) -> NSTextField? {
+        guard let table, row >= 0, row < table.numberOfRows else { return nil }
+        return (table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTableCellView)?.textField
+    }
+    func emphasized(_ field: NSTextField?, at index: Int) -> Bool {
+        guard let text = field?.attributedStringValue, index < text.length else { return false }
+        return text.attribute(.underlineStyle, at: index, effectiveRange: nil) != nil
+    }
+    func isMonospaced(_ field: NSTextField?) -> Bool {
+        field?.font?.fontDescriptor.symbolicTraits.contains(.monoSpace) == true
+    }
+
+    try driver.wait("Table should initially show matched names and right-aligned monospaced metadata") {
+        guard let table = table(), table.numberOfColumns == 4 else { return false }
+        return label(table, 0)?.stringValue == "Café" && label(table, 1)?.stringValue == file.name
+            && emphasized(label(table, 0), at: 0) && emphasized(label(table, 0), at: 3)
+            && (2...3).allSatisfy { label(table, 0, $0)?.alignment == .right && isMonospaced(label(table, 0, $0)) }
+            && !isMonospaced(label(table, 0)) && !isMonospaced(label(table, 0, 1))
+    }
+    defaults.set(false, forKey: InterfacePreferences.metadataColumnsKey)
+    defaults.set(false, forKey: InterfacePreferences.matchHighlightsKey)
+    defaults.set(true, forKey: InterfacePreferences.appExtensionsKey)
+    try driver.wait("Interface preference changes should redraw the existing table rows") {
+        let table = table()
+        return label(table, 0)?.stringValue == app.name && !emphasized(label(table, 0), at: 0)
+            && (2...3).allSatisfy { label(table, 0, $0)?.alignment == .natural && !isMonospaced(label(table, 0, $0)) }
+            && model.rowsRevision == rowRevision && model.selection == app.path
+    }
+
+    defaults.set(true, forKey: InterfacePreferences.matchHighlightsKey)
+    defaults.set(false, forKey: InterfacePreferences.appExtensionsKey)
+    model.resultsView = .list
+    try driver.wait("List should be a selected, highlighted one-column native table with no header") {
+        guard let table = table() else { return false }
+        return table.headerView == nil && table.numberOfColumns == 1 && table.selectedRow == 0
+            && label(table, 0)?.stringValue == "Café" && emphasized(label(table, 0), at: 0)
+    }
+    guard let list = table(), window.makeFirstResponder(list) else { throw WindowFailure("Could not focus List") }
+
+    model.resultsView = .grid
+    func grid() -> NSCollectionView? { descendant(of: NSCollectionView.self, in: window.contentView) }
+    try driver.wait("Grid should retain focus and the selected filename") {
+        guard let grid = grid() else { return false }
+        let index = IndexPath(item: 0, section: 0)
+        let field = grid.item(at: index)?.textField
+        return grid.numberOfItems(inSection: 0) == 4 && grid.selectionIndexPaths == [index]
+            && field?.stringValue == "Café" && emphasized(field, at: 0) && window.firstResponder === grid
+    }
+    let sort = ResultSort(column: .name, ascending: false)
+    model.setSort(sort)
+    model.append([sample("Café z.app", directory: true)])
+    try driver.wait("Grid should restore the selected path after streaming and sorting") {
+        guard let grid = grid(), let index = grid.selectionIndexPaths.first else { return false }
+        return grid.numberOfItems(inSection: 0) == 5 && model.rows[index.item].path == app.path
+    }
+    try driver.key("\r", code: 36)
+    try require(opened == [app.url], "Return in Grid must open the original application path")
+
+    model.resultsView = .tree
+    func tree() -> NSOutlineView? { table() as? NSOutlineView }
+    try driver.wait("Tree should group paths and highlight the real result names") {
+        guard let tree = tree(), tree.selectedRow > 0 else { return false }
+        return tree.numberOfRows == 8 && label(tree, tree.selectedRow)?.stringValue == "Café"
+            && emphasized(label(tree, tree.selectedRow), at: 0)
+    }
+    guard let tree = tree(), let ancestor = tree.item(atRow: 0),
+          let selected = tree.item(atRow: tree.selectedRow) else { throw WindowFailure("Missing Tree items") }
+    try require(tree.delegate?.outlineView?(tree, shouldSelectItem: ancestor) == false,
+                "A synthetic ancestor should only disclose children")
+    let replacementBranches = (0..<tree.numberOfRows).filter { label(tree, $0)?.stringValue == "\u{fffd}" }
+    try require(replacementBranches.count == 2, "Lossy display names must not merge distinct raw directory paths")
+    tree.collapseItem(ancestor)
+    try require(tree.numberOfRows == 1 && model.selection == app.path,
+                "Collapsing an ancestor should preserve the hidden result selection (rows: \(tree.numberOfRows), selection: \(String(describing: model.selection)))")
+    model.resultsView = .table
+    try driver.wait("Switching out of Tree should preserve sorting and selection") {
+        table()?.numberOfColumns == 4 && model.sort == sort && model.selection == app.path
+    }
+    model.append([sample("Café new.app", directory: true)])
+    model.resultsView = .tree
+    try driver.wait("Tree should restore a collapsed branch after streaming in another view") {
+        tree.numberOfRows == 1 && !tree.isItemExpanded(ancestor)
+    }
+    tree.expandItem(ancestor)
+    try driver.wait("Expanding a branch should restore its selected result") {
+        tree.numberOfRows == 9 && tree.selectedRow == tree.row(forItem: selected)
+    }
+
+    model.mode = .apps
+    model.query = "fuzzy:cafe"
+    model.stop()
+    model.append([app])
+    try driver.wait("Tree should persist across search replacement and show the Apps name") {
+        (table() as? NSOutlineView) === tree && tree.numberOfRows == 2 && label(tree, 1)?.stringValue == "Café"
+            && emphasized(label(tree, 1), at: 0)
+    }
+
+    // One supplementary character before a normalized literal occupies two UTF-16 units.
+    let sampleText = ResultNameHighlight(query: "regex:café", apps: false)
+        .text(for: "🌻café", displayedName: "🌻café", font: .systemFont(ofSize: 13))
+    try require(sampleText.attribute(.underlineStyle, at: 1, effectiveRange: nil) == nil
+                && sampleText.attribute(.underlineStyle, at: 2, effectiveRange: nil) != nil,
+                "Filename match offsets should address the correct UTF-16 character")
+}

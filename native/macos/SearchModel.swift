@@ -130,6 +130,7 @@ final class SearchModel: ObservableObject {
         }
     }
     @Published var mode = SearchMode.files { didSet { if oldValue != mode { replaceSearch() } } }
+    @Published var resultsView = ResultsViewMode.table
     @Published var selection: Data?
     @Published private(set) var rows: [SearchRow] = [] { didSet { rowsRevision &+= 1 } }
     private(set) var rowsRevision: UInt = 0

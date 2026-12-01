@@ -58,7 +58,7 @@ final class DrillDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation
     func applicationDidFinishLaunching(_ notification: Notification) {
         InterfacePreferences.applyAppearance(from: defaults)
         installMenus()
-        let search = makeSearchWindow(model: model, accessibilityEnabled: accessibilityEnabled)
+        let search = makeSearchWindow(model: model, defaults: defaults, accessibilityEnabled: accessibilityEnabled)
         search.delegate = self
         window = search
         present(search)
@@ -83,17 +83,26 @@ final class DrillDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation
     @objc private func stop(_ sender: Any?) { model.stop() }
     @objc private func resume(_ sender: Any?) { model.resume() }
 
+    @objc private func changeResultsView(_ item: NSMenuItem) {
+        guard let mode = item.representedObject as? ResultsViewMode else { return }
+        model.resultsView = mode
+        for choice in item.menu?.items ?? [] { _ = validateMenuItem(choice) }
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(open(_:)): return model.selection != nil
         case #selector(stop(_:)): return model.canStop
         case #selector(resume(_:)): return model.canContinue
+        case #selector(changeResultsView(_:)):
+            item.state = (item.representedObject as? ResultsViewMode) == model.resultsView ? .on : .off
+            return true
         default: return true
         }
     }
 
     @objc private func showInterface(_ sender: Any?) {
-        presentPanel("Interface", size: NSSize(width: 420, height: 270)) { _ in
+        presentPanel("Interface", size: NSSize(width: 440, height: 320)) { _ in
             InterfaceSettings().defaultAppStorage(defaults)
         }
     }
@@ -155,6 +164,14 @@ final class DrillDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation
         search.addItem(withTitle: "Find", action: #selector(find(_:)), keyEquivalent: "f").target = self
         search.addItem(withTitle: "Stop", action: #selector(stop(_:)), keyEquivalent: "").target = self
         search.addItem(withTitle: "Continue", action: #selector(resume(_:)), keyEquivalent: "").target = self
+
+        let view = submenu("View")
+        for mode in ResultsViewMode.allCases {
+            let item = view.addItem(withTitle: mode.rawValue, action: #selector(changeResultsView(_:)), keyEquivalent: "")
+            item.representedObject = mode
+            item.target = self
+            _ = validateMenuItem(item)
+        }
 
         let settings = submenu("Settings")
         settings.addItem(withTitle: "Interface…", action: #selector(showInterface(_:)), keyEquivalent: ",").target = self

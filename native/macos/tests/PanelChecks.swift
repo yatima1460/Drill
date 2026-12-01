@@ -46,9 +46,27 @@ func exercisePanels() throws {
                                  present: presentPrivateWindow)
     delegate.installMenus()
     defer { withExtendedLifetime(delegate) {} }
+    guard let menu = NSApp.mainMenu?.item(withTitle: "View")?.submenu else {
+        throw WindowFailure("Missing View menu")
+    }
+    try require(menu.items.map(\.title) == ["Table", "Grid", "List", "Tree"]
+                && menu.items.filter { $0.state == .on }.map(\.title) == ["Table"],
+                "The View menu should start with Table checked")
+    for item in menu.items.dropFirst() {
+        menu.performActionForItem(at: menu.index(of: item))
+        try require(menu.items.filter { $0.state == .on } == [item], "Only \(item.title) should be checked")
+    }
 
     let interface = try openPanel("Settings", "Interface…", title: "Interface")
     defer { interface.window.close() }
+    try press("Highlight matching text", in: interface)
+    try press("Right-align Size and Date in a monospaced font", in: interface)
+    try press("Show .app extensions", in: interface)
+    try interface.wait("Presentation preferences did not persist") {
+        defaults.object(forKey: InterfacePreferences.matchHighlightsKey) as? Bool == false
+            && defaults.object(forKey: InterfacePreferences.metadataColumnsKey) as? Bool == false
+            && defaults.object(forKey: InterfacePreferences.appExtensionsKey) as? Bool == true
+    }
     try press("Dark", in: interface)
     try interface.wait("Dark appearance was not applied and saved") {
         NSApp.appearance?.name == .darkAqua && defaults.string(forKey: "appearance") == "Dark"

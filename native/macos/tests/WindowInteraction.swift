@@ -114,10 +114,11 @@ private struct WindowInteractionTest {
             try exerciseWindow()
             try checkStreamingBacklog()
             try exerciseResultIcons()
+            try exerciseResultViews()
             try exercisePanels()
             try exerciseSearchSettings()
             try exerciseResultPagingSettings()
-            print("SwiftUI interaction checks passed for search, the results table, icons, menus and settings")
+            print("SwiftUI interaction checks passed for search, result views, icons, menus and settings")
         } catch {
             FileHandle.standardError.write(Data("SwiftUI window test failed: \(error)\n".utf8))
             exit(EXIT_FAILURE)

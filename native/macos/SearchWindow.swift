@@ -47,8 +47,10 @@ private struct SearchField: NSViewRepresentable {
                      doCommandBy command: Selector) -> Bool {
             guard !textView.hasMarkedText() else { return false }
             switch command {
-            case #selector(NSResponder.moveDown(_:)): model.moveSelection(by: 1)
-            case #selector(NSResponder.moveUp(_:)): model.moveSelection(by: -1)
+            case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveUp(_:)):
+                let offset = command == #selector(NSResponder.moveDown(_:)) ? 1 : -1
+                if let move = (control.window as? MainSearchWindow)?.moveResultsSelection { move(offset) }
+                else { model.moveSelection(by: offset) }
             case #selector(NSResponder.insertNewline(_:)): model.openSelection()
             default: return false
             }
@@ -59,6 +61,10 @@ private struct SearchField: NSViewRepresentable {
 
 struct SearchView: View {
     @ObservedObject var model: SearchModel
+    var defaults = UserDefaults.standard
+    @AppStorage(InterfacePreferences.matchHighlightsKey) private var highlightsNames = true
+    @AppStorage(InterfacePreferences.metadataColumnsKey) private var monospacedMetadata = true
+    @AppStorage(InterfacePreferences.appExtensionsKey) private var showAppExtensions = false
     @State private var previewURL: URL?
 
     var body: some View {
@@ -79,7 +85,10 @@ struct SearchView: View {
             .padding(12)
 
             Divider()
-            ResultsTable(model: model) { previewURL = $0 }
+            ResultsViews(model: model, appearance: ResultAppearance(highlightsNames: highlightsNames,
+                                                                    monospacedMetadata: monospacedMetadata,
+                                                                    showAppExtensions: showAppExtensions),
+                         defaults: defaults) { previewURL = $0 }
 
             Divider()
             HStack {
@@ -102,7 +111,8 @@ struct SearchView: View {
     }
 }
 
-private final class MainSearchWindow: NSWindow {
+final class MainSearchWindow: NSWindow {
+    var moveResultsSelection: ((Int) -> Void)?
     var stopSession: (() -> Void)?
 
     override func sendEvent(_ event: NSEvent) {
@@ -123,14 +133,14 @@ private final class MainSearchWindow: NSWindow {
 }
 
 @MainActor
-func makeSearchWindow(model: SearchModel, accessibilityEnabled: Bool = false) -> NSWindow {
+func makeSearchWindow(model: SearchModel, defaults: UserDefaults = .standard, accessibilityEnabled: Bool = false) -> NSWindow {
     let window = MainSearchWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 470),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
     window.title = "Drill"
     window.stopSession = { model.stop() }
     window.isReleasedWhenClosed = false
-    let view = SearchView(model: model)
+    let view = SearchView(model: model, defaults: defaults).defaultAppStorage(defaults)
     if accessibilityEnabled {
         window.contentView = NSHostingView(rootView: view.environment(\.accessibilityEnabled, true))
     } else {
