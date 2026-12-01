@@ -247,6 +247,48 @@ mod tests {
     }
 
     #[test]
+    fn executable_stems_and_patterns_use_the_normal_walk_in_both_modes() {
+        let fixture = crate::test_directory::private_temp_dir();
+        for name in ["notepad.exe", "notepad.txt"] {
+            fs::write(fixture.path().join(name), b"").unwrap();
+        }
+        for filter in [FileFilter::All, FileFilter::WindowsExecutables] {
+            for (text, files_rank) in [
+                ("notepad", MatchKind::Prefix),
+                ("glob:notepad.*", MatchKind::Partial),
+                (r"regex:^notepad\.", MatchKind::Partial),
+            ] {
+                let root = fixture.path().to_owned();
+                let mut scan = WindowsSearch::start_with(
+                    SearchQuery::parse(text),
+                    token(),
+                    filter,
+                    move |_| vec![root],
+                    || panic!("started a literal lookup for {text}"),
+                    || panic!("looked up system directories"),
+                    |_, _| panic!("inspected an executable"),
+                );
+                let executable_rank =
+                    if text == "notepad" && filter == FileFilter::WindowsExecutables {
+                        MatchKind::Exact
+                    } else {
+                        files_rank
+                    };
+                let mut expected = vec![("notepad.exe".to_owned(), executable_rank)];
+                if filter == FileFilter::All {
+                    expected.push(("notepad.txt".to_owned(), files_rank));
+                }
+                let mut actual = Vec::new();
+                while let Some((rank, entry)) = poll(|| scan.try_recv_hit()) {
+                    actual.push((entry.name, rank));
+                }
+                actual.sort_unstable();
+                assert_eq!(actual, expected, "{text} in {filter:?}");
+            }
+        }
+    }
+
+    #[test]
     fn exact_hit_precedes_discovery_and_a_slow_secondary_probe_cannot_delay_walk_or_completion() {
         let temp = crate::test_directory::private_temp_dir();
         let system = temp.path().join("system");
@@ -540,6 +582,43 @@ mod tests {
                 "{filter:?} first native Notepad {elapsed:?}: {}",
                 hit.path.display()
             );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an installed Windows Notepad"]
+    fn installed_notepad_stem_in_both_modes() {
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let expected = fs::canonicalize(system.join("notepad.exe")).unwrap();
+        for (filter, expected_rank) in [
+            (FileFilter::All, MatchKind::Prefix),
+            (FileFilter::WindowsExecutables, MatchKind::Exact),
+        ] {
+            let root = system.clone();
+            let mut search = WindowsSearch::start_with(
+                SearchQuery::parse("notepad"),
+                token(),
+                filter,
+                // Bound discovery to the installed system directory fixture.
+                move |_| vec![root],
+                || panic!("started a literal lookup for an executable stem"),
+                || panic!("looked up system directories"),
+                |_, _| panic!("inspected an executable"),
+            );
+            let mut matched = false;
+            while let Some((rank, hit)) = poll(|| search.try_recv_hit()) {
+                if hit.name.eq_ignore_ascii_case("notepad.exe")
+                    && fs::canonicalize(&hit.path)
+                        .as_ref()
+                        .is_ok_and(|path| path == &expected)
+                {
+                    assert_eq!(rank, expected_rank, "{filter:?}");
+                    assert!(!matched, "duplicate installed Notepad in {filter:?}");
+                    matched = true;
+                }
+            }
+            assert!(matched, "missing installed Notepad in {filter:?}");
         }
     }
 }
