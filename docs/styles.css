@@ -106,35 +106,81 @@ body {
   margin: 0.9rem 0 1rem;
 }
 
-.download-group {
+.download-table {
+  width: 100%;
+  table-layout: fixed;
+  border-spacing: 0;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: #fff;
-  padding: 0.65rem;
+  background: var(--card);
+  font-size: 0.875rem;
+  text-align: left;
 }
 
-.download-group-secondary {
-  padding: 0.55rem;
+.download-table thead th:first-child {
+  width: 29%;
 }
 
-.download-group-secondary .download-group-title {
-  font-size: 0.9rem;
+.download-table th,
+.download-table td {
+  padding: 0.45rem clamp(0.25rem, 0.8vw, 0.65rem);
+  vertical-align: top;
 }
 
-.download-group-secondary .btn {
-  font-size: 0.9rem;
-  padding: 0.64rem 1rem;
+.download-table thead th,
+.download-table tbody tr:not(:last-child) > * {
+  border-bottom: 1px solid var(--line);
 }
 
-.download-group-title {
-  font-size: 0.95rem;
-  margin: 0 0 0.45rem;
+.download-table td {
+  border-left: 1px solid var(--line);
+  color: var(--ink-muted);
 }
 
-.download-group-actions {
+.download-note {
+  display: block;
+  color: var(--ink-muted);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
+.download-current-row {
+  background: #fffbe8;
+}
+
+.download-current-row > th {
+  box-shadow: inset 3px 0 var(--brand);
+}
+
+.download-current-os {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.download-cell,
+.download-options {
   display: flex;
-  gap: 0.65rem;
   flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.25rem;
+}
+
+.download-options {
+  gap: 0.5rem;
+}
+
+.download-cell .btn {
+  padding: 0.16rem 0.35rem;
+  font-size: 0.8rem;
+}
+
+.download-cell .btn-with-icon {
+  gap: 0.25rem;
+}
+
+.download-cell .os-icon-img {
+  width: 0.8rem;
+  height: 0.8rem;
 }
 
 .btn {
@@ -152,13 +198,12 @@ body {
   background: #fff;
 }
 
-.btn:hover {
-  background: #fffbe8;
+.btn[hidden] {
+  display: none;
 }
 
-.btn-current-os {
-  border: 2px solid #1e1e1e;
-  box-shadow: 0 0 0 2px rgba(30, 30, 30, 0.12);
+.btn:hover {
+  background: #fffbe8;
 }
 
 .btn-secondary {
@@ -411,12 +456,6 @@ code {
     gap: 0.55rem;
     margin-bottom: 0;
   }
-  .download-group-actions {
-    gap: 0.4rem;
-  }
-  .download-group .btn {
-    padding: 0.45rem 0.7rem;
-  }
 }
 
 @media (min-width: 52rem) and (max-height: 42rem) {
@@ -425,9 +464,6 @@ code {
   }
   .hero-actions {
     margin-top: 0.6rem;
-  }
-  .download-group {
-    padding: 0.45rem;
   }
   .footer {
     padding-block: 0.55rem;

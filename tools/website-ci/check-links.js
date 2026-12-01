@@ -38,31 +38,83 @@ for (const file of globSync("**/*.css", { cwd: site })) {
 }
 
 // Exercise the real release script on the static page without contacting GitHub.
-const assets = [
-  "Drill-windows-x86_64.zip", "Drill-macos-arm64.dmg", "Drill-macos-x86_64.dmg",
-  "Drill-linux-amd64.deb", "Drill-linux-x86_64.AppImage", "Drill-linux-x86_64.pkg.tar.zst",
-];
 const aur = "https://aur.archlinux.org/packages/drill-search";
 const releases = "https://github.com/yatima1460/Drill/releases";
-for (const ok of [true, false]) {
+const cells = ["macos-x86-64", "macos-arm64", "windows-x86-64", "windows-arm64", "linux-x86-64", "linux-arm64"];
+const olderRelease = {
+  "macos-arm64": ["Drill-macos-arm64.dmg"],
+  "windows-x86-64": ["Drill-windows-x86_64.zip"],
+  "linux-x86-64": ["Drill-linux-amd64.deb", "Drill-linux-x86_64.AppImage", "Drill-linux-x86_64.pkg.tar.zst"],
+};
+const fullRelease = {
+  ...olderRelease,
+  "macos-x86-64": ["Drill-macos-x86_64.dmg"],
+  "linux-arm64": ["Drill-linux-arm64.deb", "Drill-linux-aarch64.AppImage", "Drill-linux-aarch64.pkg.tar.zst"],
+};
+const partialRelease = {
+  "linux-arm64": ["Drill-linux-aarch64.AppImage"],
+};
+const unknown = ["Drill-windows-arm64.zip", "Drill-linux-arm64.AppImage", "Drill-linux-arm64.deb.sha256"];
+
+async function renderRelease(response, navigator = { platform: "Linux", userAgent: "Linux" }) {
   const { document } = parseHTML(localFile("index.html"));
   const script = document.querySelector('script[src="releases.js"]');
   assert.ok(script, "index.html must load releases.js");
   let requested;
-  const release = { tag_name: "test", assets: assets.map(name => ({ name })) };
   runInNewContext(localFile(script.getAttribute("src")), {
     document,
-    navigator: { platform: "Linux", userAgent: "Linux" },
+    navigator,
     fetch: async url => {
       requested = url;
-      return { ok, json: async () => release };
+      return response();
     },
   });
   await setImmediate();
   assert.equal(requested, "https://api.github.com/repos/yatima1460/Drill/releases/latest");
-  const links = document.querySelectorAll("#release-actions a");
-  const actual = Array.from(links, link => link.getAttribute("href")).sort();
-  const expected = ok ? assets.map(name => `${releases}/download/test/${name}`) : [`${releases}/latest`];
-  assert.deepEqual(actual, [...expected, aur].sort());
+  assert.equal(document.querySelector(".release-feed a").getAttribute("href"), releases + ".atom");
+  assert.equal(document.querySelector("#release-date a").getAttribute("href"), releases + "/latest");
+  assert.equal(document.querySelector("#aur-download").getAttribute("href"), aur);
+  assert.equal(document.querySelector("#download-table #aur-download"), null, "AUR is architecture independent");
   checkLinks(document, "index.html");
+  return document;
+}
+
+for (const [expected, navigator, currentOs] of [
+  [olderRelease, { platform: "MacIntel", userAgent: "Mac OS" }, "macos"],
+  [fullRelease, { platform: "Linux", userAgent: "Linux" }, "linux"],
+  [partialRelease, { platform: "Linux", userAgent: "Linux; Android" }, undefined],
+]) {
+  const assets = [...Object.values(expected).flat().reverse(), ...unknown].map(name => ({ name }));
+  // Duplicate and malformed asset entries should not produce extra links.
+  assets.push(assets[0], null, {});
+  const release = { tag_name: "test/v1", published_at: "2026-11-27T13:35:51Z", assets };
+  const document = await renderRelease(() => ({ ok: true, json: async () => release }), navigator);
+  const table = document.querySelector("#download-table");
+  assert.equal(table.hidden, false);
+  assert.equal(document.querySelector("#release-fallback").hidden, true);
+  assert.equal(document.querySelector("#release-date time").getAttribute("datetime"), "2026-11-27T13:35:51.000Z");
+  assert.deepEqual(Array.from(table.querySelectorAll('th[scope="col"]'), th => th.textContent), ["Platform", "x86-64", "ARM64"]);
+  assert.match(table.querySelector('[data-os="macos"] th').textContent, /macOS 13 or later/);
+  assert.equal(table.querySelector(".download-current-row")?.getAttribute("data-os"), currentOs);
+  const actualCells = table.querySelectorAll("td .download-cell");
+  assert.deepEqual(Array.from(actualCells, cell => cell.id), cells);
+  for (const cell of actualCells) {
+    const links = Array.from(cell.querySelectorAll("a"), link => link.getAttribute("href"));
+    assert.deepEqual(links, (expected[cell.id] ?? []).map(name => `${releases}/download/test%2Fv1/${name}`), cell.id);
+    if (!links.length) assert.equal(cell.textContent, "Unavailable", cell.id);
+  }
+}
+
+for (const response of [
+  () => ({ ok: false }),
+  () => { throw new Error("Offline"); },
+  () => ({ ok: true, json: async () => ({ assets: [{ name: "Drill-linux-arm64.deb" }] }) }),
+  () => ({ ok: true, json: async () => ({ tag_name: "test", assets: unknown.map(name => ({ name })) }) }),
+]) {
+  const document = await renderRelease(response);
+  const fallback = document.querySelector("#release-fallback");
+  assert.equal(fallback.hidden, false);
+  assert.equal(fallback.getAttribute("href"), releases + "/latest");
+  assert.equal(document.querySelector("#download-table").hidden, true);
+  assert.equal(document.querySelectorAll("#download-table a").length, 0);
 }

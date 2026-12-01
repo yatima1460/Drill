@@ -33,9 +33,35 @@
         <p class="release-date" id="release-date"><a href="https://github.com/yatima1460/Drill/releases/latest">Latest release</a></p>
         <p class="release-feed"><a type="application/atom+xml" href="https://github.com/yatima1460/Drill/releases.atom">Subscribe to the release feed</a></p>
         <div class="hero-actions" id="release-actions">
-          <div class="download-group-actions">
-            <a class="btn btn-primary" href="https://github.com/yatima1460/Drill/releases/latest">Download latest release</a>
-            <a class="btn btn-primary btn-with-icon" id="aur-download" href="https://aur.archlinux.org/packages/drill-search" target="_blank" rel="noopener noreferrer" aria-label="AUR (opens in a new tab)">
+          <table class="download-table" id="download-table" aria-label="Drill downloads by platform and architecture" hidden>
+            <thead>
+              <tr>
+                <th scope="col">Platform</th>
+                <th scope="col">x86-64</th>
+                <th scope="col">ARM64</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-os="macos">
+                <th scope="row">macOS <small class="download-note">13 or later</small></th>
+                <td><div class="download-cell" id="macos-x86-64">Unavailable</div></td>
+                <td><div class="download-cell" id="macos-arm64">Unavailable</div></td>
+              </tr>
+              <tr data-os="windows">
+                <th scope="row">Windows</th>
+                <td><div class="download-cell" id="windows-x86-64">Unavailable</div></td>
+                <td><div class="download-cell" id="windows-arm64">Unavailable</div></td>
+              </tr>
+              <tr data-os="linux">
+                <th scope="row">Linux</th>
+                <td><div class="download-cell" id="linux-x86-64">Unavailable</div></td>
+                <td><div class="download-cell" id="linux-arm64">Unavailable</div></td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="download-options">
+            <a class="btn btn-primary" id="release-fallback" href="https://github.com/yatima1460/Drill/releases/latest">Download latest release</a>
+            <a class="btn btn-primary btn-with-icon" id="aur-download" href="https://aur.archlinux.org/packages/drill-search" target="_blank" rel="noopener noreferrer" aria-label="AUR (Arch User Repository, opens in a new tab)">
               <img class="os-icon-img" src="arch-linux-logo.svg" alt="" /> AUR <small aria-hidden="true">↗</small>
             </a>
           </div>
