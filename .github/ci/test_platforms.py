@@ -177,6 +177,7 @@ class PlatformRouting(unittest.TestCase):
             (["docs/index.html", "tests/native_ui/linux.py"], {"pages"}),
             ([".github/workflows/pages.yml", "src/main.rs"], {"pages"}),
             ([".github/workflows/pages-build.yml"], {"pages"}),
+            ([".github/actions/publish-pages/action.yml"], {"pages"}),
             ([".github/ci/check-pages-main.sh"], {"pages"}),
             (["tools/website-ci/package.json"], {"website"}),
             ([".github/workflows/website.yml"], {"website"}),

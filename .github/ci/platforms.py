@@ -108,6 +108,7 @@ PUSH_PATHS = {
         "docs/**",
         ".github/workflows/pages.yml",
         ".github/workflows/pages-build.yml",
+        ".github/actions/publish-pages/**",
         ".github/ci/check-pages-main.sh",
     ),
 }

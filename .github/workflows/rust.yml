@@ -307,12 +307,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check that the tested site is still current
+      - uses: ./.github/actions/publish-pages
+        id: deployment
         env:
           FORCE_VALIDATE: ${{ needs.platforms.outputs.pages-force-validate }}
-        run: bash .github/ci/check-pages-main.sh
-      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-        id: deployment
   # Native jobs wait for the same Linux jobs and allow checks skipped by path routing.
   windows-ui:
     needs: &linux-checks

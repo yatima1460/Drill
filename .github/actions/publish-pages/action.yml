@@ -1,0 +1,14 @@
+name: Publish tested Pages artifact
+description: Check the tested site against main before deploying the Pages artifact
+outputs:
+  page_url:
+    description: URL of the published site
+    value: ${{ steps.deploy.outputs.page_url }}
+runs:
+  using: composite
+  steps:
+    - name: Check that the tested site is still current
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../../ci/check-pages-main.sh"
+    - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      id: deploy

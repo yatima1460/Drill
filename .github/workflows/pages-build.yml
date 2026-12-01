@@ -47,7 +47,7 @@ jobs:
               if [[ "$state" == success ]] && git diff --quiet "$base" HEAD -- docs/ \
                 ':(exclude,icase,glob)docs/**/*.md' ':(exclude,icase,glob)docs/**/*.markdown' \
                 tools/website-ci/ .github/workflows/{website,pages,pages-build}.yml \
-                .github/ci/check-pages-main.sh; then
+                .github/actions/publish-pages/ .github/ci/check-pages-main.sh; then
                 validate=false
               fi
             fi
