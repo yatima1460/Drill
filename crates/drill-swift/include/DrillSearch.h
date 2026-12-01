@@ -43,7 +43,7 @@ DrillSearch *drill_search_start_with_roots(const char *query, bool apps,
                                            const uint8_t *additional, size_t additional_len);
 
 /* The window owns this handle and serializes its calls. Reset discards cached
- * discovery when the available roots change. Reset and free accept NULL and
+ * discovery when the available roots or traversal settings change. Reset and free accept NULL and
  * do not affect searches that already borrowed the old cache. */
 DrillDiscoveryCache *drill_discovery_cache_create(void);
 void drill_discovery_cache_reset(DrillDiscoveryCache *cache);
@@ -55,6 +55,15 @@ DrillSearch *drill_search_start_with_cache(const char *query, bool apps,
                                            const uint8_t *root, size_t root_len,
                                            const uint8_t *additional, size_t additional_len,
                                            const DrillDiscoveryCache *cache);
+
+/* When enabled, descend into Photos libraries discovered during a macOS search.
+ * The start functions above default to false. Explicit search roots within
+ * a Photos library are searched in either mode. The same cache rules apply. */
+DrillSearch *drill_search_start_with_options(const char *query, bool apps,
+                                             const uint8_t *root, size_t root_len,
+                                             const uint8_t *additional, size_t additional_len,
+                                             const DrillDiscoveryCache *cache,
+                                             bool search_inside_photos_libraries);
 
 /* Borrowed until the next mutable call. NULL means no error. */
 const char *drill_search_error(const DrillSearch *search);

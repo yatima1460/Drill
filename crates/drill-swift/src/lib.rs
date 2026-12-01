@@ -108,6 +108,7 @@ fn start(
     additional: Vec<PathBuf>,
     cancel: Arc<AtomicBool>,
     cache: Option<DiscoveryCache>,
+    search_inside_photos_libraries: bool,
 ) -> Result<Option<Search>, String> {
     if cancel.load(Ordering::Relaxed) {
         return Ok(None);
@@ -124,13 +125,40 @@ fn start(
     } else {
         FileFilter::All
     };
+    #[cfg(target_os = "macos")]
     let search = match root {
         Some(root) => {
             let mut roots = vec![root];
             roots.extend(additional);
-            Search::start_filtered_cached(query, roots, cancel, filter, cache)
+            Search::start_filtered_with_photos(
+                query,
+                roots,
+                cancel,
+                filter,
+                cache,
+                search_inside_photos_libraries,
+            )
         }
-        None => Search::start_default_filtered_cached(query, additional, cancel, filter, cache),
+        None => Search::start_default_filtered_with_photos(
+            query,
+            additional,
+            cancel,
+            filter,
+            cache,
+            search_inside_photos_libraries,
+        ),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let search = {
+        let _ = search_inside_photos_libraries;
+        match root {
+            Some(root) => {
+                let mut roots = vec![root];
+                roots.extend(additional);
+                Search::start_filtered_cached(query, roots, cancel, filter, cache)
+            }
+            None => Search::start_default_filtered_cached(query, additional, cancel, filter, cache),
+        }
     };
     Ok(Some(search))
 }
@@ -196,6 +224,36 @@ pub unsafe extern "C" fn drill_search_start_with_cache(
     additional_len: usize,
     cache: *const DrillDiscoveryCache,
 ) -> *mut DrillSearch {
+    // SAFETY: both APIs have the same buffer and cache requirements.
+    unsafe {
+        drill_search_start_with_options(
+            query,
+            apps,
+            root,
+            root_len,
+            additional,
+            additional_len,
+            cache,
+            false,
+        )
+    }
+}
+
+/// Starts a search, optionally descending into discovered Photos libraries on macOS.
+///
+/// # Safety
+/// The buffers and cache must meet the requirements of `drill_search_start_with_cache`.
+#[no_mangle]
+pub unsafe extern "C" fn drill_search_start_with_options(
+    query: *const c_char,
+    apps: bool,
+    root: *const u8,
+    root_len: usize,
+    additional: *const u8,
+    additional_len: usize,
+    cache: *const DrillDiscoveryCache,
+    search_inside_photos_libraries: bool,
+) -> *mut DrillSearch {
     let cache = if apps {
         None
     } else {
@@ -256,7 +314,15 @@ pub unsafe extern "C" fn drill_search_start_with_cache(
         thread::Builder::new()
             .name("drill-swift-start".into())
             .spawn(move || {
-                let result = start(text, apps, root, directories, cancel, cache);
+                let result = start(
+                    text,
+                    apps,
+                    root,
+                    directories,
+                    cancel,
+                    cache,
+                    search_inside_photos_libraries,
+                );
                 // Serialize this one-shot handoff with pause requests. Workers
                 // honor a pause during startup even if the UI stops polling.
                 let requested_pause = startup_pause.lock().unwrap();

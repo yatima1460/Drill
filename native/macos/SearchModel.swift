@@ -119,6 +119,8 @@ private final class HitBatch {
 final class SearchModel: ObservableObject {
     enum Phase { case idle, searching, paused, stopped, finished, invalid }
 
+    private static let searchInsidePhotosLibrariesKey = "searchInsidePhotosLibraries"
+
     @Published var query = "" {
         didSet {
             // Rust regexes distinguish composed and decomposed Unicode.
@@ -132,6 +134,7 @@ final class SearchModel: ObservableObject {
     private(set) var sort: ResultSort?
     @Published private(set) var phase = Phase.idle
     @Published private(set) var validationMessage: String?
+    @Published private(set) var searchInsidePhotosLibraries: Bool
 
     var isSearching: Bool { phase == .searching }
     var canContinue: Bool { phase == .paused }
@@ -149,6 +152,7 @@ final class SearchModel: ObservableObject {
     }
 
     private let root: URL?
+    private let defaults: UserDefaults
     private var additionalRoots: [Data] = []
     private let discoveryCache = drill_discovery_cache_create()
     private let openURL: (URL) -> Void
@@ -161,13 +165,20 @@ final class SearchModel: ObservableObject {
     private var handle: OpaquePointer?
     private var polling: Task<Void, Never>?
 
-    init(root: URL? = nil, pollBatchSize: UInt32 = 64, pageSize: Int = 10_000,
+    init(root: URL? = nil, defaults: UserDefaults = .standard, pollBatchSize: UInt32 = 64, pageSize: Int = 10_000,
          openURL: @escaping (URL) -> Void = { url in
              NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
                  if let error { DispatchQueue.main.async { NSApp.presentError(error) } }
              }
          }) {
         self.root = root
+        self.defaults = defaults
+        let savedPreference = defaults.object(forKey: Self.searchInsidePhotosLibrariesKey) as? NSNumber
+        if let savedPreference, CFGetTypeID(savedPreference) == CFBooleanGetTypeID() {
+            searchInsidePhotosLibraries = savedPreference.boolValue
+        } else {
+            searchInsidePhotosLibraries = false
+        }
         self.openURL = openURL
         self.pollBatchSize = min(max(1, pollBatchSize), 256)
         self.pageSize = max(1, min(pageSize, Int.max - 1))
@@ -197,6 +208,17 @@ final class SearchModel: ObservableObject {
         guard canStop else { return }
         discardHandle()
         phase = .stopped
+    }
+
+    func setSearchInsidePhotosLibraries(_ enabled: Bool) {
+        guard enabled != searchInsidePhotosLibraries else { return }
+        searchInsidePhotosLibraries = enabled
+        defaults.set(enabled, forKey: Self.searchInsidePhotosLibrariesKey)
+        drill_discovery_cache_reset(discoveryCache)
+        switch phase {
+        case .searching, .paused, .finished: replaceSearch(debounce: false)
+        case .idle, .stopped, .invalid: break
+        }
     }
 
     func resume() {
@@ -286,8 +308,8 @@ final class SearchModel: ObservableObject {
             let paths = buffer.bindMemory(to: UInt8.self)
             return query.withCString { text in
                 func begin(_ base: UnsafePointer<UInt8>?, _ count: Int) -> OpaquePointer? {
-                    drill_search_start_with_cache(text, apps, base, count,
-                                                  paths.baseAddress, paths.count, cache)
+                    drill_search_start_with_options(text, apps, base, count, paths.baseAddress,
+                                                    paths.count, cache, searchInsidePhotosLibraries)
                 }
                 guard let root else { return begin(nil, 0) }
                 return root.withUnsafeFileSystemRepresentation { path in
