@@ -34,7 +34,7 @@ typedef struct {
     int previous_width, sort_column, table_widths[4];
     enum DrillMenuCommand view;
     bool dark, apps, syncing, composing, ascending, poll_again, redo_available;
-    uint64_t revision, icon_revision, press_id;
+    uint64_t revision, icon_revision, press_id, selected_id, tree_hidden_id;
 } DrillWindow;
 
 static int px(const DrillWindow *ui, int logical) {
@@ -66,6 +66,12 @@ static void draw_result_name(DrillWindow *ui, NMCUSTOMDRAW *draw, uint64_t id,
 
 static void update_window(DrillWindow *);
 static void choose_index(DrillWindow *, int);
+
+static void select_row(DrillWindow *ui, uint64_t id) {
+    ui->selected_id = id;
+    drill_select(ui->model, id);
+}
+
 #include "window_table.c"
 #include "window_tree.c"
 
@@ -83,7 +89,7 @@ static void show_selection(DrillWindow *ui, int index) {
 }
 
 static void choose_index(DrillWindow *ui, int index) {
-    drill_select(ui->model, id_at(ui, index));
+    select_row(ui, id_at(ui, index));
     ui->syncing = true;
     show_selection(ui, index);
     ui->syncing = false;
@@ -93,7 +99,8 @@ static void switch_view(DrillWindow *ui, enum DrillMenuCommand view) {
     if (ui->view == view) return;
     HWND old = result_control(ui);
     bool focus = GetFocus() == old;
-    int index = selected_index(ui);
+    size_t model_index = drill_row_index(ui->model, ui->selected_id);
+    int index = model_index <= INT_MAX ? (int)model_index : -1;
     if (ui->view == MENU_TABLE) {
         for (int i = 0; i < 4; ++i) ui->table_widths[i] = ListView_GetColumnWidth(ui->table, i);
     }
@@ -105,9 +112,14 @@ static void switch_view(DrillWindow *ui, enum DrillMenuCommand view) {
         ShowWindow(old, SW_HIDE);
         ShowWindow(next, SW_SHOWNA);
     }
-    if (view == MENU_TREE) sync_tree(ui, ListView_GetItemCount(ui->table));
-    else setup_flat_view(ui);
-    show_selection(ui, index);
+    if (view == MENU_TREE) {
+        sync_tree(ui, ListView_GetItemCount(ui->table));
+        if (!ui->tree_hidden_id || ui->tree_hidden_id != ui->selected_id)
+            show_tree_selection(ui, index);
+    } else {
+        setup_flat_view(ui);
+        show_flat_selection(ui, index);
+    }
     ui->syncing = false;
     drill_windows_menu_set_view(ui->menu, view);
     if (focus) SetFocus(next);
@@ -129,14 +141,13 @@ static void update_window(DrillWindow *ui) {
         int count = state.count > INT_MAX ? INT_MAX : (int)state.count;
         int index = state.selected_index >= 0 && state.selected_index < count ?
                         (int)state.selected_index : -1;
+        ui->selected_id = id_at(ui, index);
         ui->syncing = true;
         if (ListView_GetItemCount(ui->table) != count) {
             ListView_SetItemCountEx(ui->table, count, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
         }
         if (ui->view == MENU_TREE) sync_tree(ui, count);
-        if (index != selected_index(ui)) {
-            show_selection(ui, index);
-        }
+        else if (index != selected_flat_index(ui)) show_flat_selection(ui, index);
         ui->syncing = false;
         if (status) {
             SetWindowTextW(ui->status, status);

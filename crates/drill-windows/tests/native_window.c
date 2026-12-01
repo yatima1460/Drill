@@ -524,6 +524,14 @@ static void test_result_views(void) {
     copy_and_expect(paths[1]);
     message(tree, TVM_EXPAND, TVE_COLLAPSE, parent);
     REQUIRE(!(message(tree, TVM_GETITEMSTATE, (WPARAM)parent, TVIS_EXPANDED) & TVIS_EXPANDED));
+    REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == parent);
+    select_view(0);
+    selected(0);
+    wait_for_focus(list);
+    copy_and_expect(paths[1]);
+    select_view(3);
+    REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == parent);
+    REQUIRE(!(message(tree, TVM_GETITEMSTATE, (WPARAM)parent, TVIS_EXPANDED) & TVIS_EXPANDED));
     key('F', true);
     wait_for_focus(edit);
     key(VK_DOWN, false);

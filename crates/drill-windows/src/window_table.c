@@ -66,7 +66,7 @@ static LRESULT table_notify(DrillWindow *ui, NMHDR *note) {
         break;
     case LVN_ITEMCHANGED:
     case LVN_ODSTATECHANGED:
-        if (!ui->syncing) drill_select(ui->model, id_at(ui, selected_flat_index(ui)));
+        if (!ui->syncing) select_row(ui, id_at(ui, selected_flat_index(ui)));
         break;
     case LVN_COLUMNCLICK:
         sort_table(ui, ((NMLISTVIEW *)note)->iSubItem);

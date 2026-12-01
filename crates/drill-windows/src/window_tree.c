@@ -23,6 +23,7 @@ static int selected_tree_index(const DrillWindow *ui) {
 }
 
 static void show_tree_row(DrillWindow *ui, uint64_t row) {
+    ui->tree_hidden_id = 0;
     HTREEITEM item = NULL;
     if (row && row >= ui->tree_first_row && row - ui->tree_first_row < ui->tree_row_count) {
         item = ui->tree_rows[row - ui->tree_first_row];
@@ -43,7 +44,8 @@ static void choose_visible_tree_row(DrillWindow *ui, bool down) {
     for (; item; item = TreeView_GetNextItem(ui->tree, item, direction)) {
         DrillTreeSlot *slot = tree_slot(ui, item);
         if (!slot || !slot->row) continue;
-        drill_select(ui->model, slot->row);
+        ui->tree_hidden_id = 0;
+        select_row(ui, slot->row);
         ui->syncing = true;
         TreeView_SelectItem(ui->tree, item);
         TreeView_EnsureVisible(ui->tree, item);
@@ -67,6 +69,7 @@ static void reset_tree(DrillWindow *ui) {
     ui->tree_row_count = 0;
     ui->tree_base = 0;
     ui->tree_first_row = 0;
+    ui->tree_hidden_id = 0;
     ui->tree_revision = 0;
     ui->tree_order_revision = 0;
     ui->syncing = syncing;
@@ -253,7 +256,7 @@ static void tree_context(DrillWindow *ui, LPARAM coords) {
     }
     if (slot && slot->row) {
         uint64_t row = slot->row;
-        drill_select(ui->model, row);
+        select_row(ui, row);
         show_tree_row(ui, row);
         drill_win_context(ui->actions, row, pos, ui->apps);
     }
@@ -264,8 +267,15 @@ static LRESULT tree_notify(DrillWindow *ui, NMHDR *note) {
     case TVN_SELCHANGEDW:
         if (!ui->syncing) {
             LPARAM key = ((NMTREEVIEWW *)note)->itemNew.lParam;
-            drill_select(ui->model, key > 0 && (size_t)key <= ui->tree_capacity ?
-                                    ui->tree_slots[key].row : 0);
+            DrillTreeSlot *slot = key > 0 && (size_t)key <= ui->tree_capacity ? &ui->tree_slots[key] : NULL;
+            if (slot && !slot->row) {
+                // A synthetic caret controls disclosure. The last result stays
+                // selected in the model for another view, with no file actions here.
+                ui->tree_hidden_id = ui->selected_id;
+            } else {
+                ui->tree_hidden_id = 0;
+                select_row(ui, slot ? slot->row : 0);
+            }
         }
         break;
     case TVN_GETDISPINFOW: {
