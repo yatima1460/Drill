@@ -6,12 +6,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::SystemTime;
+mod discovery_cache;
 #[cfg(target_os = "macos")]
 mod macos_roots;
-#[cfg(target_os = "macos")]
-use macos_roots::MusicExclusion;
 mod mount;
 mod priority;
+pub use discovery_cache::DiscoveryCache;
+use discovery_cache::DiscoveryHints;
+#[cfg(target_os = "macos")]
+use macos_roots::MusicExclusion;
 use priority::Priority;
 #[cfg(any(windows, test))]
 mod windows_startup;
@@ -319,6 +322,7 @@ impl PreviewPaths {
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
 struct QueuedDir {
+    discovery_hint: Option<std::cmp::Reverse<MatchKind>>,
     rank: Priority,
     canonical: PathBuf,
     #[cfg(target_os = "macos")]
@@ -328,11 +332,17 @@ struct QueuedDir {
 impl QueuedDir {
     fn new(rank: Priority, canonical: PathBuf) -> Self {
         Self {
+            discovery_hint: None,
             rank,
             canonical,
             #[cfg(target_os = "macos")]
             exclude_music_from: None,
         }
+    }
+
+    fn with_discovery_hint(mut self, hints: Option<&DiscoveryHints>) -> Self {
+        self.discovery_hint = hints.and_then(|hints| hints.rank(&(self.rank.0).4));
+        self
     }
 
     #[cfg(target_os = "macos")]
@@ -448,6 +458,8 @@ struct ScanContext<'a> {
     query: &'a SearchQuery,
     filter: FileFilter,
     previews: Option<&'a Mutex<PreviewPaths>>,
+    discovery_sample: Option<&'a DiscoveryCache>,
+    discovery_hints: Option<&'a DiscoveryHints>,
     tx: &'a mpsc::SyncSender<(MatchKind, Entry)>,
     paused: &'a AtomicBool,
     cancel: &'a AtomicBool,
@@ -563,7 +575,8 @@ impl ScanContext<'_> {
                     self.priority_context
                         .child_tier(parent_tier, &path, &name, system_attribute);
                 let rank = priority::rank_dir(path.clone(), tier, modified);
-                let child = QueuedDir::new(rank, canonical);
+                let child =
+                    QueuedDir::new(rank, canonical).with_discovery_hint(self.discovery_hints);
                 #[cfg(target_os = "macos")]
                 let child = child.with_music_exclusion(queued.exclude_music_from);
                 pending.push((child, child_external));
@@ -591,6 +604,9 @@ impl ScanContext<'_> {
             };
             let Some(rank) = rank else { continue };
             let path = path.unwrap_or_else(|| dir.join(&file_name));
+            if let Some(sample) = self.discovery_sample {
+                sample.record(&path);
+            }
             if rank == MatchKind::Exact
                 && self
                     .previews
@@ -618,6 +634,7 @@ impl ScanContext<'_> {
 }
 
 struct SearchConfig {
+    discovery_cache: Option<DiscoveryCache>,
     priority_context: Arc<priority::PriorityContext>,
     worker_count: usize,
     is_external_mount: fn(&Path) -> bool,
@@ -628,6 +645,7 @@ struct SearchConfig {
 impl SearchConfig {
     fn from_env() -> Self {
         Self {
+            discovery_cache: None,
             priority_context: Arc::new(priority::PriorityContext::from_env()),
             worker_count: thread::available_parallelism()
                 .map_or(4, |v| v.get())
@@ -675,16 +693,36 @@ impl Search {
         startup_cancel: Arc<AtomicBool>,
         filter: FileFilter,
     ) -> Self {
-        Self::start_remaining(query, roots, startup_cancel, filter, None)
+        Self::start_filtered_cached(query, roots, startup_cancel, filter, None)
+    }
+
+    pub fn start_filtered_cached(
+        query: SearchQuery,
+        roots: Vec<PathBuf>,
+        startup_cancel: Arc<AtomicBool>,
+        filter: FileFilter,
+        cache: Option<DiscoveryCache>,
+    ) -> Self {
+        Self::start_remaining(query, roots, startup_cancel, filter, None, cache)
     }
 
     /// Starts a search of the platform default roots and any user-selected roots.
     /// Automatic macOS traversal skips the current user's Music directory.
     pub fn start_default_filtered(
         query: SearchQuery,
+        additional_roots: Vec<PathBuf>,
+        startup_cancel: Arc<AtomicBool>,
+        filter: FileFilter,
+    ) -> Self {
+        Self::start_default_filtered_cached(query, additional_roots, startup_cancel, filter, None)
+    }
+
+    pub fn start_default_filtered_cached(
+        query: SearchQuery,
         mut additional_roots: Vec<PathBuf>,
         startup_cancel: Arc<AtomicBool>,
         filter: FileFilter,
+        cache: Option<DiscoveryCache>,
     ) -> Self {
         #[cfg(target_os = "macos")]
         let Some((home, exclusion)) = macos_roots::automatic_search_home(&startup_cancel) else {
@@ -698,7 +736,10 @@ impl Search {
             #[cfg(target_os = "macos")]
             exclusion,
         );
-        let config = SearchConfig::from_env();
+        let config = SearchConfig {
+            discovery_cache: cache,
+            ..SearchConfig::from_env()
+        };
         #[cfg(target_os = "macos")]
         let config = SearchConfig {
             implicit_music_exclusion: Some((additional_roots.len(), exclusion)),
@@ -723,6 +764,7 @@ impl Search {
         startup_cancel: Arc<AtomicBool>,
         filter: FileFilter,
         previews: Option<Arc<Mutex<PreviewPaths>>>,
+        cache: Option<DiscoveryCache>,
     ) -> Self {
         Self::start_with_config(
             query,
@@ -730,7 +772,10 @@ impl Search {
             startup_cancel,
             filter,
             previews,
-            SearchConfig::from_env(),
+            SearchConfig {
+                discovery_cache: cache,
+                ..SearchConfig::from_env()
+            },
         )
     }
 
@@ -743,6 +788,7 @@ impl Search {
         config: SearchConfig,
     ) -> Self {
         let SearchConfig {
+            discovery_cache,
             priority_context,
             worker_count,
             is_external_mount,
@@ -754,6 +800,20 @@ impl Search {
         } else {
             roots
         };
+        let mut discovery_sample = None;
+        let mut discovery_hints = None;
+        if let Some(cache) =
+            discovery_cache.filter(|_| filter == FileFilter::All && !roots.is_empty())
+        {
+            if query.is_empty() {
+                discovery_sample = Some(cache);
+            } else {
+                let hints = cache.hints(&query, &startup_cancel);
+                if !hints.is_empty() {
+                    discovery_hints = Some(Arc::new(hints));
+                }
+            }
+        }
         let query = Arc::new(query);
         let paused = Arc::new(AtomicBool::new(false));
         let (tx, receiver) = mpsc::sync_channel(512);
@@ -819,7 +879,8 @@ impl Search {
             let (system_attribute, modified) =
                 dir_metadata(fs::metadata(metadata_path).ok().as_ref());
             let tier = priority_context.root_tier(&path, system_attribute);
-            let queued = QueuedDir::new(priority::rank_dir(path, tier, modified), canonical);
+            let queued = QueuedDir::new(priority::rank_dir(path, tier, modified), canonical)
+                .with_discovery_hint(discovery_hints.as_deref());
             #[cfg(target_os = "macos")]
             let queued = {
                 // A prequeued default descendant can otherwise prevent an
@@ -857,12 +918,16 @@ impl Search {
                 (tx.clone(), cancel.clone(), work.clone(), query.clone());
             let paused = paused.clone();
             let previews = previews.clone();
+            let discovery_sample = discovery_sample.clone();
+            let discovery_hints = discovery_hints.clone();
             let priority_context = priority_context.clone();
             workers.push(thread::spawn(move || {
                 let ctx = ScanContext {
                     query: &query,
                     filter,
                     previews: previews.as_deref(),
+                    discovery_sample: discovery_sample.as_ref(),
+                    discovery_hints: discovery_hints.as_deref(),
                     tx: &tx,
                     paused: &paused,
                     cancel: &cancel,
@@ -1053,6 +1118,49 @@ mod tests {
             .into_iter()
             .map(|entry| entry.name)
             .collect()
+    }
+
+    #[test]
+    fn blank_discovery_prioritizes_a_live_match_and_searches_uncached_locations() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        let ordinary = root.join("a-ordinary");
+        let sampled = root.join("z-sampled/inner");
+        fs::create_dir(&ordinary).unwrap();
+        fs::create_dir_all(&sampled).unwrap();
+        fs::write(sampled.join("needle"), b"old").unwrap();
+        fs::write(sampled.join("needle-stale"), b"delete on next scan").unwrap();
+
+        let start = |query, cache: Option<DiscoveryCache>| {
+            Search::start_with_config(
+                SearchQuery::parse(query),
+                vec![root.to_path_buf()],
+                Arc::new(AtomicBool::new(false)),
+                FileFilter::All,
+                None,
+                SearchConfig {
+                    discovery_cache: cache,
+                    worker_count: 1,
+                    is_external_mount: |_| false,
+                    ..SearchConfig::from_env()
+                },
+            )
+        };
+        let cache = DiscoveryCache::default();
+        assert_eq!(collect_entries(&start("", Some(cache.clone()))).len(), 5);
+        fs::remove_file(sampled.join("needle-stale")).unwrap();
+        fs::write(sampled.join("needle"), b"fresh file").unwrap();
+        fs::write(ordinary.join("needle-new"), b"new path").unwrap();
+
+        let uncached = collect_names(&start("needle", None));
+        assert_eq!(uncached, ["needle-new", "needle"]);
+
+        let cached = collect_entries(&start("needle", Some(cache)));
+        let hits: Vec<_> = cached
+            .iter()
+            .map(|hit| (hit.name.as_str(), hit.size))
+            .collect();
+        assert_eq!(hits, [("needle", Some(10)), ("needle-new", Some(8))]);
     }
 
     #[cfg(target_os = "macos")]
@@ -1287,6 +1395,7 @@ mod tests {
             FileFilter::All,
             None,
             SearchConfig {
+                discovery_cache: None,
                 priority_context: ctx,
                 worker_count: 1,
                 is_external_mount: mount::is_external_mount,
@@ -1378,6 +1487,7 @@ mod tests {
             FileFilter::All,
             None,
             SearchConfig {
+                discovery_cache: None,
                 priority_context: Arc::new(priority::PriorityContext::from_env()),
                 worker_count,
                 is_external_mount,
@@ -1505,6 +1615,8 @@ mod tests {
             query: &SearchQuery::parse("match"),
             filter: FileFilter::All,
             previews: None,
+            discovery_sample: None,
+            discovery_hints: None,
             tx: &tx,
             paused: &paused,
             cancel: &cancel,
