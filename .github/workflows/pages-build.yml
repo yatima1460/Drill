@@ -29,12 +29,12 @@ jobs:
           persist-credentials: false
       - name: Check changes since the published site
         id: changes
+        if: github.repository == 'yatima1460/Drill'
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE_VALIDATE: ${{ inputs.force_validate || false }}
         run: |
           set -euo pipefail
-          bash .github/ci/check-pages-main.sh
           publishing=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type)
           echo "publishing=$publishing" >> "$GITHUB_OUTPUT"
           validate=true
@@ -69,7 +69,8 @@ jobs:
           path: ./_site
   validate:
     needs: build
-    if: needs.build.outputs.validate == 'true'
+    # Skip validation only when the published site's inputs match.
+    if: needs.build.outputs.validate != 'false'
     permissions:
       contents: read
     uses: ./.github/workflows/website.yml

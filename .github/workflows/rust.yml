@@ -287,13 +287,15 @@ jobs:
     name: Publish GitHub Pages
     needs: [platforms, pages]
     if: >-
-      ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      ${{ !cancelled() && github.repository == 'yatima1460/Drill' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           needs.pages.result == 'success' && needs.pages.outputs.publishing == 'workflow' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
       group: pages-${{ github.ref }}
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       pages: write
