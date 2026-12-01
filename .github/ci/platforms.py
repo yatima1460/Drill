@@ -61,7 +61,7 @@ def select(paths, event):
         platforms.update(jobs)
         product |= shipped
     release = event == "push" and product
-    # Every release takes all three downloads from the same tested commit.
+    # Every release takes all platform downloads from the same tested commit.
     if release or event == "workflow_dispatch":
         platforms.update(ALL)
     return platforms, release
