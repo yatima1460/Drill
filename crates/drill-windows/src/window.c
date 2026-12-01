@@ -107,7 +107,7 @@ static void switch_view(DrillWindow *ui, enum DrillMenuCommand view) {
         // The common control may move the caret during collapse without
         // sending a selection notification. Read its final position here.
         DrillTreeSlot *caret = tree_slot(ui, TreeView_GetSelection(ui->tree));
-        ui->tree_hidden_id = caret && !caret->row ? ui->selected_id : 0;
+        remember_hidden_tree_selection(ui, caret);
     }
     ui->syncing = true;
     ui->press_id = 0;
@@ -388,6 +388,12 @@ static LRESULT CALLBACK control_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, 
         }
     }
     if (hwnd == ui->tree) {
+        if (msg == TVM_EXPAND) {
+            // Repeated programmatic expansions can omit TVN_ITEMEXPANDED.
+            LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+            if (result) tree_disclosure_changed(ui);
+            return result;
+        }
         if (msg == WM_LBUTTONDOWN) {
             POINT pos = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             DrillTreeSlot *slot = tree_hit(ui, pos);

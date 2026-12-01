@@ -545,7 +545,7 @@ static void test_result_views(void) {
     wait_for_focus(tree);
     message(tree, TVM_EXPAND, TVE_EXPAND, parent);
     REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)parent, TVIS_EXPANDED) & TVIS_EXPANDED);
-    message(tree, TVM_SELECTITEM, TVGN_CARET, item);
+    REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == item);
 
     select_view(0);
     REQUIRE(IsWindowVisible(list) && IsWindowVisible(header) && !IsWindowVisible(tree));

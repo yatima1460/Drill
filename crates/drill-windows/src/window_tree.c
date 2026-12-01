@@ -22,14 +22,45 @@ static int selected_tree_index(const DrillWindow *ui) {
     return index <= INT_MAX ? (int)index : -1;
 }
 
+static HTREEITEM tree_row_item(const DrillWindow *ui, uint64_t row) {
+    if (!row || row < ui->tree_first_row || row - ui->tree_first_row >= ui->tree_row_count) return NULL;
+    return ui->tree_rows[row - ui->tree_first_row];
+}
+
+static bool tree_item_displayable(const DrillWindow *ui, HTREEITEM item) {
+    for (HTREEITEM parent = TreeView_GetParent(ui->tree, item); parent;
+         parent = TreeView_GetParent(ui->tree, parent)) {
+        if (!(TreeView_GetItemState(ui->tree, parent, TVIS_EXPANDED) & TVIS_EXPANDED)) return false;
+    }
+    return true;
+}
+
+static void remember_hidden_tree_selection(DrillWindow *ui, DrillTreeSlot *caret) {
+    HTREEITEM selected = tree_row_item(ui, ui->selected_id);
+    ui->tree_hidden_id = caret && !caret->row && selected && !tree_item_displayable(ui, selected) ?
+                         ui->selected_id : 0;
+}
+
 static void show_tree_row(DrillWindow *ui, uint64_t row) {
     ui->tree_hidden_id = 0;
-    HTREEITEM item = NULL;
-    if (row && row >= ui->tree_first_row && row - ui->tree_first_row < ui->tree_row_count) {
-        item = ui->tree_rows[row - ui->tree_first_row];
-    }
+    HTREEITEM item = tree_row_item(ui, row);
     TreeView_SelectItem(ui->tree, item);
     if (item) TreeView_EnsureVisible(ui->tree, item);
+}
+
+static void tree_disclosure_changed(DrillWindow *ui) {
+    if (ui->syncing || ui->view != MENU_TREE) return;
+    HTREEITEM selected = tree_row_item(ui, ui->selected_id);
+    if (!selected) return;
+    if (!tree_item_displayable(ui, selected)) {
+        remember_hidden_tree_selection(ui, tree_slot(ui, TreeView_GetSelection(ui->tree)));
+    } else if (ui->tree_hidden_id == ui->selected_id) {
+        // The entire path is now expanded. Selecting an already exposed item
+        // does not change any other branch's disclosure state.
+        ui->syncing = true;
+        show_tree_row(ui, ui->selected_id);
+        ui->syncing = false;
+    }
 }
 
 static void show_tree_selection(DrillWindow *ui, int index) {
@@ -38,6 +69,8 @@ static void show_tree_selection(DrillWindow *ui, int index) {
 
 static void choose_visible_tree_row(DrillWindow *ui, bool down) {
     HTREEITEM item = TreeView_GetSelection(ui->tree);
+    DrillTreeSlot *start = tree_slot(ui, item);
+    bool started_at_result = start && start->row;
     UINT direction = down ? TVGN_NEXTVISIBLE : TVGN_PREVIOUSVISIBLE;
     if (item) item = TreeView_GetNextItem(ui->tree, item, direction);
     else if (down) item = TreeView_GetRoot(ui->tree);
@@ -52,7 +85,7 @@ static void choose_visible_tree_row(DrillWindow *ui, bool down) {
         ui->syncing = false;
         return;
     }
-    if (!down) choose_index(ui, -1);
+    if (!down && started_at_result) choose_index(ui, -1);
 }
 
 static void reset_tree(DrillWindow *ui) {
@@ -271,12 +304,15 @@ static LRESULT tree_notify(DrillWindow *ui, NMHDR *note) {
             if (slot && !slot->row) {
                 // A synthetic caret controls disclosure. The last result stays
                 // selected in the model for another view, with no file actions here.
-                ui->tree_hidden_id = ui->selected_id;
+                remember_hidden_tree_selection(ui, slot);
             } else {
                 ui->tree_hidden_id = 0;
                 select_row(ui, slot ? slot->row : 0);
             }
         }
+        break;
+    case TVN_ITEMEXPANDEDW:
+        tree_disclosure_changed(ui);
         break;
     case TVN_GETDISPINFOW: {
         TVITEMW *item = &((NMTVDISPINFOW *)note)->item;
