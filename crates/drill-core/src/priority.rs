@@ -311,6 +311,7 @@ fn is_windows_game_root(components: &[&str]) -> bool {
 
 pub(crate) struct PriorityContext {
     home: Option<OwnedParsedPath>,
+    resolved_home: Option<OwnedParsedPath>,
     system_roots: Vec<OwnedParsedPath>,
     platform: PlatformPolicy,
 }
@@ -319,7 +320,18 @@ impl PriorityContext {
     pub(crate) fn from_env() -> Self {
         let home = current_home();
         let system_roots = current_system_roots();
-        Self::with_policy(home.as_deref(), &system_roots, PlatformPolicy::current())
+        Self::with_native_home(home.as_deref(), &system_roots)
+    }
+
+    pub(crate) fn with_native_home(home: Option<&Path>, system_roots: &[PathBuf]) -> Self {
+        let context = Self::with_policy(home, system_roots, PlatformPolicy::current());
+        #[cfg(windows)]
+        let context = {
+            // Root canonicalization can expand an 8.3 profile path or follow a junction.
+            let resolved = home.and_then(|path| std::fs::canonicalize(path).ok());
+            context.with_resolved_home(resolved.as_deref())
+        };
+        context
     }
 
     pub(crate) fn with_policy(
@@ -341,9 +353,18 @@ impl PriorityContext {
             .collect();
         Self {
             home,
+            resolved_home: None,
             system_roots,
             platform,
         }
+    }
+
+    #[cfg(any(windows, test))]
+    fn with_resolved_home(mut self, resolved_home: Option<&Path>) -> Self {
+        self.resolved_home = resolved_home.map(|path| {
+            parse_path_with(&path.to_string_lossy(), self.platform.windows_separators()).to_owned()
+        });
+        self
     }
 
     fn is_system_prefix(&self, parsed: &ParsedPath<'_>) -> bool {
@@ -485,8 +506,9 @@ impl PriorityContext {
 
     fn resolved_root_name_tier(&self, parsed: &ParsedPath<'_>) -> SubtreeTier {
         let components = self
-            .home
+            .resolved_home
             .as_ref()
+            .or(self.home.as_ref())
             .and_then(|home| parsed.strip_prefix(home.root, &home.components, self.platform))
             .unwrap_or_else(|| match parsed.root {
                 PathRoot::WindowsUnc => parsed.components.get(2..).unwrap_or_default(),
@@ -1098,6 +1120,34 @@ mod tests {
         );
         assert_eq!(
             win.dir_tier(Path::new(r"C:\Users\bob\AppData\Roaming"), "Roaming", false),
+            SubtreeTier::BlackHole
+        );
+    }
+
+    #[test]
+    fn windows_short_home_alias_uses_canonical_boundary_for_demotion() {
+        let home = Path::new(r"C:\Users\RUNNER~1\AppData\Local\Temp\fixture");
+        let resolved = Path::new(r"\\?\C:\Users\Long Runner\AppData\Local\Temp\fixture");
+        let win = PriorityContext::with_policy(Some(home), &[], PlatformPolicy::Windows)
+            .with_resolved_home(Some(resolved));
+        for (relative, expected) in [
+            ("Desktop", SubtreeTier::CuratedRoot),
+            ("projects", SubtreeTier::User),
+            (r"AppData\Local\Temp", SubtreeTier::BlackHole),
+            (r"node_modules\package", SubtreeTier::BlackHole),
+        ] {
+            assert_eq!(
+                win.root_tier(&home.join(relative), &resolved.join(relative), false),
+                expected,
+                "{relative}"
+            );
+        }
+        assert_eq!(
+            win.root_tier(
+                &home.join("Desktop"),
+                Path::new(r"\\?\C:\Users\Long Runner\AppData\Local\Temp\outside"),
+                false,
+            ),
             SubtreeTier::BlackHole
         );
     }
