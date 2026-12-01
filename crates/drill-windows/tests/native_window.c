@@ -816,7 +816,8 @@ static IconSample expect_icon(COLORREF fixture_color, bool embedded) {
 }
 
 static void search_fixture(const WCHAR *query, int count) {
-    click(edit);
+    key('F', true);
+    wait_for_focus(edit);
     key('A', true);
     type_text(query);
     expect_text(edit, query);
