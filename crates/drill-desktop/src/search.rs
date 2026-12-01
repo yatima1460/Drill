@@ -1,4 +1,4 @@
-use drill_core::{Entry, FileFilter, MatchKind, Search, SearchQuery};
+use drill_core::{DiscoveryCache, Entry, FileFilter, MatchKind, Search, SearchQuery};
 use std::ffi::CString;
 use std::path::PathBuf;
 use std::sync::{
@@ -44,7 +44,13 @@ enum Results {
 }
 
 impl Results {
-    fn start(roots: Roots, query: SearchQuery, apps: bool, cancel: Arc<AtomicBool>) -> Self {
+    fn start(
+        roots: Roots,
+        query: SearchQuery,
+        apps: bool,
+        cancel: Arc<AtomicBool>,
+        cache: Option<DiscoveryCache>,
+    ) -> Self {
         #[cfg(target_os = "linux")]
         if apps {
             let hits = roots
@@ -62,13 +68,15 @@ impl Results {
         };
         #[cfg(windows)]
         if roots.explicit.is_none() {
-            return Self::Windows(drill_core::WindowsSearch::start(query, cancel, filter));
+            return Self::Windows(drill_core::WindowsSearch::start_cached(
+                query, cancel, filter, cache,
+            ));
         }
-        let roots = roots.explicit.map_or_else(
-            || drill_core::default_roots_with_cancel(&cancel),
-            |root| vec![root],
-        );
-        Self::Walk(Search::start_filtered(query, roots, cancel, filter))
+        let search = match roots.explicit {
+            Some(root) => Search::start_filtered_cached(query, vec![root], cancel, filter, cache),
+            None => Search::start_default_filtered_cached(query, Vec::new(), cancel, filter, cache),
+        };
+        Self::Walk(search)
     }
 
     fn next(&mut self) -> Result<Hit, TryRecvError> {
@@ -100,7 +108,7 @@ pub(super) enum Poll {
 }
 
 impl Session {
-    pub fn start(roots: Roots, text: String, apps: bool) -> Self {
+    pub fn start(roots: Roots, text: String, apps: bool, cache: Option<DiscoveryCache>) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
@@ -109,10 +117,16 @@ impl Session {
             let query = SearchQuery::parse(&text);
             let results = if let Some(message) = query.error() {
                 Err(message.to_owned())
-            } else if query.is_empty() && !(apps && text.trim().is_empty()) {
+            } else if query.is_empty() && !text.trim().is_empty() {
                 Ok(None)
             } else {
-                Ok(Some(Results::start(roots, query, apps, worker_cancel)))
+                Ok(Some(Results::start(
+                    roots,
+                    query,
+                    apps,
+                    worker_cancel,
+                    cache,
+                )))
             };
             let _ = tx.send(results);
         });

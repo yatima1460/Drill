@@ -73,11 +73,21 @@ pub struct WindowsSearch {
 impl WindowsSearch {
     #[cfg(windows)]
     pub fn start(query: SearchQuery, cancel: Arc<AtomicBool>, filter: FileFilter) -> Self {
+        Self::start_cached(query, cancel, filter, None)
+    }
+
+    #[cfg(windows)]
+    pub fn start_cached(
+        query: SearchQuery,
+        cancel: Arc<AtomicBool>,
+        filter: FileFilter,
+        cache: Option<DiscoveryCache>,
+    ) -> Self {
         static ACTIVE: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
         Self::start_with(
             query,
             cancel,
-            filter,
+            (filter, cache),
             default_roots_with_cancel,
             || Permit::acquire(ACTIVE.get_or_init(Default::default).clone()),
             system_dirs,
@@ -88,12 +98,13 @@ impl WindowsSearch {
     fn start_with(
         query: SearchQuery,
         cancel: Arc<AtomicBool>,
-        filter: FileFilter,
+        walk_options: (FileFilter, Option<DiscoveryCache>),
         discover: impl FnOnce(&AtomicBool) -> Vec<PathBuf> + Send + 'static,
         permit: impl FnOnce() -> Option<Permit>,
         dirs: impl FnOnce() -> Vec<PathBuf> + Send + 'static,
         lookup: impl Fn(&Path, FileFilter) -> Option<(PathBuf, Entry)> + Send + 'static,
     ) -> Self {
+        let (filter, cache) = walk_options;
         let eligible = !cancel.load(Ordering::Relaxed) && filter != FileFilter::MacBundles;
         let probe = query
             .executable_filename()
@@ -108,7 +119,9 @@ impl WindowsSearch {
         };
         let Some((filename, permit)) = probe else {
             let roots = discover(&cancel);
-            search.walk = Some(Search::start_filtered(query, roots, cancel, filter));
+            search.walk = Some(Search::start_filtered_cached(
+                query, roots, cancel, filter, cache,
+            ));
             return search;
         };
         let paths = Arc::new(Mutex::new(PreviewPaths::default()));
@@ -117,7 +130,8 @@ impl WindowsSearch {
         let walk_paths = paths.clone();
         thread::spawn(move || {
             let roots = discover(&walk_cancel);
-            let walk = Search::start_remaining(query, roots, walk_cancel, filter, Some(walk_paths));
+            let walk =
+                Search::start_remaining(query, roots, walk_cancel, filter, Some(walk_paths), cache);
             let _ = ready.send(walk);
         });
         let (send, receive) = mpsc::channel();
@@ -233,7 +247,7 @@ mod tests {
             let mut scan = WindowsSearch::start_with(
                 SearchQuery::parse(query),
                 token(),
-                FileFilter::All,
+                (FileFilter::All, None),
                 move |_| vec![root],
                 || panic!("ordinary query attempted to start a probe"),
                 || panic!("looked up system directories"),
@@ -262,7 +276,7 @@ mod tests {
                 let mut scan = WindowsSearch::start_with(
                     SearchQuery::parse(text),
                     token(),
-                    filter,
+                    (filter, None),
                     move |_| vec![root],
                     || panic!("started a literal lookup for {text}"),
                     || panic!("looked up system directories"),
@@ -309,7 +323,7 @@ mod tests {
         let mut scan = WindowsSearch::start_with(
             SearchQuery::parse("tool.exe"),
             token(),
-            FileFilter::All,
+            (FileFilter::All, None),
             move |_| {
                 walk_gate.recv_timeout(TIMEOUT).unwrap();
                 vec![root]
@@ -360,7 +374,7 @@ mod tests {
         let mut scan = WindowsSearch::start_with(
             SearchQuery::parse("  CaféTool.EXE  "),
             token(),
-            FileFilter::WindowsExecutables,
+            (FileFilter::WindowsExecutables, None),
             move |_| {
                 let _ = gate.recv_timeout(TIMEOUT);
                 vec![]
@@ -395,7 +409,7 @@ mod tests {
             let mut scan = WindowsSearch::start_with(
                 SearchQuery::parse("tool.exe"),
                 cancel.clone(),
-                FileFilter::All,
+                (FileFilter::All, None),
                 move |_| vec![root],
                 permit,
                 move || vec![dir],
@@ -432,7 +446,7 @@ mod tests {
         let mut scan = WindowsSearch::start_with(
             SearchQuery::parse("missing.exe"),
             token(),
-            FileFilter::All,
+            (FileFilter::All, None),
             move |_| {
                 gate.recv_timeout(TIMEOUT).unwrap();
                 vec![base]
@@ -531,7 +545,7 @@ mod tests {
                         let mut search = WindowsSearch::start_with(
                             query,
                             cancel,
-                            FileFilter::All,
+                            (FileFilter::All, None),
                             discover,
                             permit,
                             system_dirs,
@@ -599,7 +613,7 @@ mod tests {
             let mut search = WindowsSearch::start_with(
                 SearchQuery::parse("notepad"),
                 token(),
-                filter,
+                (filter, None),
                 // Bound discovery to the installed system directory fixture.
                 move |_| vec![root],
                 || panic!("started a literal lookup for an executable stem"),

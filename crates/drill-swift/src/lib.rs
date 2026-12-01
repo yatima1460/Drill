@@ -4,7 +4,7 @@
 
 mod icons;
 
-use drill_core::{default_roots_with_cancel, Entry, FileFilter, MatchKind, Search, SearchQuery};
+use drill_core::{DiscoveryCache, Entry, FileFilter, MatchKind, Search, SearchQuery};
 use std::ffi::{c_char, c_void, CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -24,6 +24,40 @@ enum Phase {
     },
     Searching(Search),
     Finished,
+}
+
+/// Opaque handle for a Files window's shared discovery cache.
+pub struct DrillDiscoveryCache(DiscoveryCache);
+
+#[no_mangle]
+pub extern "C" fn drill_discovery_cache_create() -> *mut DrillDiscoveryCache {
+    Box::into_raw(Box::new(DrillDiscoveryCache(DiscoveryCache::default())))
+}
+
+/// Replaces the cache, isolating it from any workers still using its old contents.
+///
+/// # Safety
+/// A non-null handle must come from `drill_discovery_cache_create` and be live
+/// and exclusively owned for this call.
+#[no_mangle]
+pub unsafe extern "C" fn drill_discovery_cache_reset(cache: *mut DrillDiscoveryCache) {
+    // SAFETY: the owner serializes all access to this handle.
+    if let Some(cache) = unsafe { cache.as_mut() } {
+        cache.0 = DiscoveryCache::default();
+    }
+}
+
+/// Releases the cache handle. Active searches own their own references.
+///
+/// # Safety
+/// A non-null handle must come from `drill_discovery_cache_create` and be live
+/// and exclusively owned. It cannot be used after this call.
+#[no_mangle]
+pub unsafe extern "C" fn drill_discovery_cache_free(cache: *mut DrillDiscoveryCache) {
+    if !cache.is_null() {
+        // SAFETY: the caller transfers ownership back to the original Box.
+        drop(unsafe { Box::from_raw(cache) });
+    }
 }
 
 /// Opaque, single-owner handle. See `include/DrillSearch.h` for the ABI.
@@ -73,6 +107,8 @@ fn start(
     root: Option<PathBuf>,
     additional: Vec<PathBuf>,
     cancel: Arc<AtomicBool>,
+    cache: Option<DiscoveryCache>,
+    search_inside_photos_libraries: bool,
 ) -> Result<Option<Search>, String> {
     if cancel.load(Ordering::Relaxed) {
         return Ok(None);
@@ -81,20 +117,50 @@ fn start(
     if let Some(error) = query.error() {
         return Err(error.to_owned());
     }
-    if query.is_empty() && !(apps && text.trim().is_empty()) {
+    if query.is_empty() && !text.trim().is_empty() {
         return Ok(None);
     }
-    let mut roots = match root {
-        Some(root) => vec![root],
-        None => default_roots_with_cancel(&cancel),
-    };
-    roots.extend(additional);
     let filter = if apps {
         FileFilter::MacBundles
     } else {
         FileFilter::All
     };
-    Ok(Some(Search::start_filtered(query, roots, cancel, filter)))
+    #[cfg(target_os = "macos")]
+    let search = match root {
+        Some(root) => {
+            let mut roots = vec![root];
+            roots.extend(additional);
+            Search::start_filtered_with_photos(
+                query,
+                roots,
+                cancel,
+                filter,
+                cache,
+                search_inside_photos_libraries,
+            )
+        }
+        None => Search::start_default_filtered_with_photos(
+            query,
+            additional,
+            cancel,
+            filter,
+            cache,
+            search_inside_photos_libraries,
+        ),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let search = {
+        let _ = search_inside_photos_libraries;
+        match root {
+            Some(root) => {
+                let mut roots = vec![root];
+                roots.extend(additional);
+                Search::start_filtered_cached(query, roots, cancel, filter, cache)
+            }
+            None => Search::start_default_filtered_cached(query, additional, cancel, filter, cache),
+        }
+    };
+    Ok(Some(search))
 }
 
 /// Starts a search. Query parsing, root discovery and traversal run on workers.
@@ -129,6 +195,71 @@ pub unsafe extern "C" fn drill_search_start_with_roots(
     additional: *const u8,
     additional_len: usize,
 ) -> *mut DrillSearch {
+    // SAFETY: the inputs have the same contract, and no cache is borrowed.
+    unsafe {
+        drill_search_start_with_cache(
+            query,
+            apps,
+            root,
+            root_len,
+            additional,
+            additional_len,
+            ptr::null(),
+        )
+    }
+}
+
+/// Starts a search, optionally reusing discovery across queries in Files mode.
+///
+/// # Safety
+/// The buffers must meet the requirements of `drill_search_start_with_roots`.
+/// A non-null cache must be live and must not be reset or freed during this call.
+#[no_mangle]
+pub unsafe extern "C" fn drill_search_start_with_cache(
+    query: *const c_char,
+    apps: bool,
+    root: *const u8,
+    root_len: usize,
+    additional: *const u8,
+    additional_len: usize,
+    cache: *const DrillDiscoveryCache,
+) -> *mut DrillSearch {
+    // SAFETY: both APIs have the same buffer and cache requirements.
+    unsafe {
+        drill_search_start_with_options(
+            query,
+            apps,
+            root,
+            root_len,
+            additional,
+            additional_len,
+            cache,
+            false,
+        )
+    }
+}
+
+/// Starts a search, optionally descending into discovered Photos libraries on macOS.
+///
+/// # Safety
+/// The buffers and cache must meet the requirements of `drill_search_start_with_cache`.
+#[no_mangle]
+pub unsafe extern "C" fn drill_search_start_with_options(
+    query: *const c_char,
+    apps: bool,
+    root: *const u8,
+    root_len: usize,
+    additional: *const u8,
+    additional_len: usize,
+    cache: *const DrillDiscoveryCache,
+    search_inside_photos_libraries: bool,
+) -> *mut DrillSearch {
+    let cache = if apps {
+        None
+    } else {
+        // SAFETY: the caller keeps the handle live while we clone the cache.
+        unsafe { cache.as_ref() }.map(|cache| cache.0.clone())
+    };
     let cancel = Arc::new(AtomicBool::new(false));
     let mut handle = Box::new(DrillSearch {
         phase: Phase::Finished,
@@ -183,7 +314,15 @@ pub unsafe extern "C" fn drill_search_start_with_roots(
         thread::Builder::new()
             .name("drill-swift-start".into())
             .spawn(move || {
-                let result = start(text, apps, root, directories, cancel);
+                let result = start(
+                    text,
+                    apps,
+                    root,
+                    directories,
+                    cancel,
+                    cache,
+                    search_inside_photos_libraries,
+                );
                 // Serialize this one-shot handoff with pause requests. Workers
                 // honor a pause during startup even if the UI stops polling.
                 let requested_pause = startup_pause.lock().unwrap();

@@ -1,6 +1,7 @@
 use crate::icons::EmbeddedIcons;
 use crate::rows::{text, Rows};
 use crate::search::{Hit, Poll, Roots, Session};
+use drill_core::DiscoveryCache;
 use std::ffi::CString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -10,7 +11,6 @@ const BATCH_SIZE: usize = 256;
 const PAGE_SIZE: usize = 10_000;
 
 enum Phase {
-    Empty,
     Debouncing(Instant),
     Running(Session),
     Paused(Session, Hit),
@@ -21,6 +21,7 @@ enum Phase {
 
 pub(super) struct Model {
     roots: Roots,
+    discovery_cache: DiscoveryCache,
     query: String,
     apps: bool,
     page_size: usize,
@@ -40,20 +41,29 @@ impl Model {
     }
 
     pub fn with_limits(root: Option<PathBuf>, page_size: usize, batch_size: usize) -> Self {
+        let roots = Roots {
+            explicit: root,
+            #[cfg(target_os = "linux")]
+            catalog: Default::default(),
+        };
+        let discovery_cache = DiscoveryCache::default();
+        let session = Session::start(
+            roots.clone(),
+            String::new(),
+            false,
+            Some(discovery_cache.clone()),
+        );
         Self {
-            roots: Roots {
-                explicit: root,
-                #[cfg(target_os = "linux")]
-                catalog: Default::default(),
-            },
+            roots,
+            discovery_cache,
             query: String::new(),
             apps: false,
             page_size,
             batch_size,
             limit: page_size,
-            phase: Phase::Empty,
+            phase: Phase::Running(session),
             rows: Rows::new(),
-            status: c"Type to search".into(),
+            status: c"Searching · 0 results".into(),
             revision: 1,
             icons: EmbeddedIcons::new(),
             icon_revision: 1,
@@ -75,7 +85,6 @@ impl Model {
         let n = self.rows.len();
         let count = format!("{n} {}", if n == 1 { "result" } else { "results" });
         self.status = text(match &self.phase {
-            Phase::Empty => "Type to search".into(),
             Phase::Debouncing(_) | Phase::Running(_) => format!("Searching · {count}"),
             Phase::Paused(..) => format!("{count} · More results available"),
             Phase::Stopped => format!("Stopped · {count}"),
@@ -89,11 +98,7 @@ impl Model {
         if self.query == query && self.apps == apps {
             return;
         }
-        self.phase = if !apps && query.trim().is_empty() {
-            Phase::Empty
-        } else {
-            Phase::Debouncing(now + DEBOUNCE)
-        };
+        self.phase = Phase::Debouncing(now + DEBOUNCE);
         self.rows.clear();
         self.icons.clear();
         self.icon_revision += 1;
@@ -139,6 +144,7 @@ impl Model {
                 self.roots.clone(),
                 self.query.clone(),
                 self.apps,
+                (!self.apps).then(|| self.discovery_cache.clone()),
             ));
         }
         let Phase::Running(session) = &mut self.phase else {

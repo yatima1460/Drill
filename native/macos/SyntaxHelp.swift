@@ -3,7 +3,7 @@ import SwiftUI
 struct SyntaxHelp: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Files searches file and folder names. An empty Apps search lists applications.")
+            Text("Leave the search field blank to browse files and folders in Files or application bundles in Apps.")
             Text("Use a lowercase prefix at the start of the query. Without a prefix, an asterisk selects wildcard search. Otherwise Drill searches for words.")
 
             mode("Words",

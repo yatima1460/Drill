@@ -252,7 +252,7 @@ void drill_gtk_show_syntax(DrillGtkPanels *panels) {
     GtkWidget *body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 16);
     gtk_container_set_border_width(GTK_CONTAINER(body), 16);
     gtk_container_add(GTK_CONTAINER(scroll), body);
-    section(body, "Files searches file and folder names. An empty Apps search lists applications.");
+    section(body, "An empty Files search lists files and folders. An empty Apps search lists applications.");
     section(body, "Use a lowercase prefix at the start of the query. Without a prefix, an asterisk "
                   "selects wildcard search. Otherwise Drill searches for words.");
     section(body, "<b>Words</b>\nEvery word must occur somewhere in the name, in any order. "

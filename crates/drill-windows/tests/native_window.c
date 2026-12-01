@@ -547,6 +547,10 @@ static void filter_and_launch(void) {
     type_text(L"win-native-missing");
     expect_text(edit, L"win-native-missing");
     results(0);
+    key('A', true);
+    key(VK_BACK, false);
+    expect_text(edit, L"");
+    results(5);
 }
 
 static HWND open_settings(void) {
@@ -789,8 +793,8 @@ int wmain(int argc, WCHAR **argv) {
     launch(argv[1], root, false);
     bind_window();
     REQUIRE(message(combo, CB_GETCOUNT, 0, 0) == 2 && message(combo, CB_GETCURSEL, 0, 0) == 0);
-    expect_text(status, L"Type to search");
-    REQUIRE(!IsWindowEnabled(control(window, 105, L"Button")));
+    expect_text(edit, L"");
+    results(4);
     REQUIRE(!IsWindowVisible(control(window, 106, L"Button")));
     stage = "typing and sorting";
     search_and_sort();

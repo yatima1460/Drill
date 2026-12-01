@@ -115,6 +115,7 @@ private struct WindowInteractionTest {
             try checkStreamingBacklog()
             try exerciseResultIcons()
             try exercisePanels()
+            try exerciseSearchSettings()
             print("SwiftUI interaction checks passed for search, the results table, icons, menus and settings")
         } catch {
             FileHandle.standardError.write(Data("SwiftUI window test failed: \(error)\n".utf8))
@@ -156,6 +157,12 @@ private struct WindowInteractionTest {
         }
         guard let content = window.contentView, let field = editableField(in: content),
               window.makeFirstResponder(field) else { throw WindowFailure("Could not focus the search field") }
+        try driver.wait("The untouched Files window must render an initial page") {
+            model.canContinue && driver.rows().count == 3
+                && model.rows.contains { oldNames.contains($0.name) || newNames.contains($0.name) }
+        }
+        try require(model.query.isEmpty && field.stringValue.isEmpty,
+                    "The startup browse must keep the search field blank")
         // Both strings are canonically equivalent in Swift, but the second regex
         // character class also matches the ASCII file "e".
         try Data().write(to: folder.appendingPathComponent("e"))
@@ -234,6 +241,14 @@ private struct WindowInteractionTest {
         try require(!stopped.isEmpty && stopped.count < oldNames.count, "Stop must keep the partial results")
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
         try require(driver.rows() == stopped, "Rows continued changing after Stop")
+
+        try driver.replaceQuery(with: newKeys)
+        try driver.wait("No active query to clear") { model.isSearching && field.stringValue == "new" }
+        try driver.replaceQuery(with: [("\u{7f}", 51)])
+        try driver.wait("Clearing a typed query must restore the blank Files browse") {
+            model.canContinue && model.query.isEmpty && field.stringValue.isEmpty
+                && driver.rows().count == 3 && model.rows.contains { !newNames.contains($0.name) }
+        }
 
         // Escape closes the search window from either responder. Stop is a separate command.
         try driver.replaceQuery(with: newKeys)

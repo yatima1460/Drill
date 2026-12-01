@@ -14,7 +14,7 @@ enum {
 };
 
 static const WCHAR panel_syntax[] =
-    L"Files searches file and folder names. An empty Apps search lists applications.\r\n\r\n"
+    L"An empty Files search lists files and folders. An empty Apps search lists applications.\r\n\r\n"
     L"Use a lowercase prefix at the start of the query. Without a prefix, an asterisk "
     L"selects wildcard search. Otherwise Drill searches for words.\r\n\r\n"
     L"Words\r\nEvery word must occur somewhere in the name, in any order. Matching ignores "

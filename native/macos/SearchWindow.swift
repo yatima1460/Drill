@@ -137,5 +137,6 @@ func makeSearchWindow(model: SearchModel, accessibilityEnabled: Bool = false) ->
         window.contentView = NSHostingView(rootView: view)
     }
     window.center()
+    model.startBrowsingOnLaunch()
     return window
 }

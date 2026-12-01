@@ -10,6 +10,7 @@ extern "C" {
 #endif
 
 typedef struct DrillSearch DrillSearch;
+typedef struct DrillDiscoveryCache DrillDiscoveryCache;
 
 /* Pointers are borrowed for this call only. Copy path_len bytes for filesystem
  * identity and use name (NUL-terminated UTF-8) for display. rank is 0 for an
@@ -30,7 +31,7 @@ int32_t drill_compare_paths(const uint8_t *left, size_t left_len, const uint8_t 
 /* Use the handle on one thread. Do not reenter its API during callbacks.
  * Inputs are copied. query is NUL-terminated UTF-8. An explicit filesystem
  * root is root_len original path bytes; a zero length selects Drill's default
- * roots. An empty query lists Apps and returns no Files. */
+ * roots. A blank query lists files and folders or application bundles. */
 DrillSearch *drill_search_start(const char *query, bool apps,
                                 const uint8_t *root, size_t root_len);
 
@@ -40,6 +41,29 @@ DrillSearch *drill_search_start(const char *query, bool apps,
 DrillSearch *drill_search_start_with_roots(const char *query, bool apps,
                                            const uint8_t *root, size_t root_len,
                                            const uint8_t *additional, size_t additional_len);
+
+/* The window owns this handle and serializes its calls. Reset discards cached
+ * discovery when the available roots or traversal settings change. Reset and free accept NULL and
+ * do not affect searches that already borrowed the old cache. */
+DrillDiscoveryCache *drill_discovery_cache_create(void);
+void drill_discovery_cache_reset(DrillDiscoveryCache *cache);
+void drill_discovery_cache_free(DrillDiscoveryCache *cache);
+
+/* The cache is borrowed for this call only and is ignored in Apps mode.
+ * Passing NULL searches without retaining discoveries for the next query. */
+DrillSearch *drill_search_start_with_cache(const char *query, bool apps,
+                                           const uint8_t *root, size_t root_len,
+                                           const uint8_t *additional, size_t additional_len,
+                                           const DrillDiscoveryCache *cache);
+
+/* When enabled, descend into Photos libraries discovered during a macOS search.
+ * The start functions above default to false. Explicit search roots within
+ * a Photos library are searched in either mode. The same cache rules apply. */
+DrillSearch *drill_search_start_with_options(const char *query, bool apps,
+                                             const uint8_t *root, size_t root_len,
+                                             const uint8_t *additional, size_t additional_len,
+                                             const DrillDiscoveryCache *cache,
+                                             bool search_inside_photos_libraries);
 
 /* Borrowed until the next mutable call. NULL means no error. */
 const char *drill_search_error(const DrillSearch *search);

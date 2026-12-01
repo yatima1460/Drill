@@ -117,7 +117,9 @@ private final class HitBatch {
 
 @MainActor
 final class SearchModel: ObservableObject {
-    enum Phase { case empty, searching, paused, stopped, finished, invalid }
+    enum Phase { case idle, searching, paused, stopped, finished, invalid }
+
+    private static let searchInsidePhotosLibrariesKey = "searchInsidePhotosLibraries"
 
     @Published var query = "" {
         didSet {
@@ -130,8 +132,9 @@ final class SearchModel: ObservableObject {
     @Published private(set) var rows: [SearchRow] = [] { didSet { rowsRevision &+= 1 } }
     private(set) var rowsRevision: UInt = 0
     private(set) var sort: ResultSort?
-    @Published private(set) var phase = Phase.empty
+    @Published private(set) var phase = Phase.idle
     @Published private(set) var validationMessage: String?
+    @Published private(set) var searchInsidePhotosLibraries: Bool
 
     var isSearching: Bool { phase == .searching }
     var canContinue: Bool { phase == .paused }
@@ -140,17 +143,18 @@ final class SearchModel: ObservableObject {
     var status: String {
         let count = "\(rows.count) \(rows.count == 1 ? "result" : "results")"
         switch phase {
-        case .empty: return "Type to search"
         case .searching: return "Searching · \(count)"
         case .paused: return "\(count) · More results available"
         case .stopped: return "Stopped · \(count)"
-        case .finished: return count
+        case .idle, .finished: return count
         case .invalid: return validationMessage ?? "Invalid query"
         }
     }
 
     private let root: URL?
+    private let defaults: UserDefaults
     private var additionalRoots: [Data] = []
+    private let discoveryCache = drill_discovery_cache_create()
     private let openURL: (URL) -> Void
     private let pollBatchSize: UInt32
     private let pageSize: Int
@@ -161,13 +165,20 @@ final class SearchModel: ObservableObject {
     private var handle: OpaquePointer?
     private var polling: Task<Void, Never>?
 
-    init(root: URL? = nil, pollBatchSize: UInt32 = 64, pageSize: Int = 10_000,
+    init(root: URL? = nil, defaults: UserDefaults = .standard, pollBatchSize: UInt32 = 64, pageSize: Int = 10_000,
          openURL: @escaping (URL) -> Void = { url in
              NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
                  if let error { DispatchQueue.main.async { NSApp.presentError(error) } }
              }
          }) {
         self.root = root
+        self.defaults = defaults
+        let savedPreference = defaults.object(forKey: Self.searchInsidePhotosLibrariesKey) as? NSNumber
+        if let savedPreference, CFGetTypeID(savedPreference) == CFBooleanGetTypeID() {
+            searchInsidePhotosLibraries = savedPreference.boolValue
+        } else {
+            searchInsidePhotosLibraries = false
+        }
         self.openURL = openURL
         self.pollBatchSize = min(max(1, pollBatchSize), 256)
         self.pageSize = max(1, min(pageSize, Int.max - 1))
@@ -177,6 +188,7 @@ final class SearchModel: ObservableObject {
     deinit {
         polling?.cancel()
         drill_search_free(handle)
+        drill_discovery_cache_free(discoveryCache)
     }
 
     func open(row: SearchRow) { openURL(row.url) }
@@ -198,6 +210,17 @@ final class SearchModel: ObservableObject {
         phase = .stopped
     }
 
+    func setSearchInsidePhotosLibraries(_ enabled: Bool) {
+        guard enabled != searchInsidePhotosLibraries else { return }
+        searchInsidePhotosLibraries = enabled
+        defaults.set(enabled, forKey: Self.searchInsidePhotosLibrariesKey)
+        drill_discovery_cache_reset(discoveryCache)
+        switch phase {
+        case .searching, .paused, .finished: replaceSearch(debounce: false)
+        case .idle, .stopped, .invalid: break
+        }
+    }
+
     func resume() {
         guard let handle, let lookahead, canContinue else { return }
         self.lookahead = nil
@@ -208,7 +231,12 @@ final class SearchModel: ObservableObject {
         schedulePolls(starting: false)
     }
 
-    private func replaceSearch() {
+    func startBrowsingOnLaunch() {
+        guard phase == .idle else { return }
+        replaceSearch(debounce: false)
+    }
+
+    private func replaceSearch(debounce: Bool = true) {
         discardHandle()
         selection = nil
         rows.removeAll()
@@ -221,12 +249,10 @@ final class SearchModel: ObservableObject {
             phase = .invalid
             return
         }
-        if mode == .files && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            phase = .empty
-            return
-        }
         phase = .searching
-        schedulePolls(starting: true)
+        // The bridge starts workers without waiting for query parsing or filesystem I/O.
+        if !debounce { start() }
+        schedulePolls(starting: debounce)
     }
 
     private func discardHandle() {
@@ -270,20 +296,21 @@ final class SearchModel: ObservableObject {
         if !additionalRoots.contains(path) { additionalRoots.append(path) }
         // Selecting a previously added folder can grant access it lacked on
         // the last scan. Keep the user's explicit Stop until their next query.
-        if phase != .stopped && (mode == .apps || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
-            replaceSearch()
-        }
+        drill_discovery_cache_reset(discoveryCache)
+        if phase != .stopped { replaceSearch() }
     }
 
     private func start() {
         let apps = mode == .apps
+        let cache = apps ? nil : discoveryCache
+        let searchInsidePhotosLibraries = self.searchInsidePhotosLibraries
         let additional = additionalRoots.reduce(into: Data()) { $0.append($1) }
         handle = additional.withUnsafeBytes { buffer in
             let paths = buffer.bindMemory(to: UInt8.self)
             return query.withCString { text in
                 func begin(_ base: UnsafePointer<UInt8>?, _ count: Int) -> OpaquePointer? {
-                    drill_search_start_with_roots(text, apps, base, count,
-                                                  paths.baseAddress, paths.count)
+                    drill_search_start_with_options(text, apps, base, count, paths.baseAddress,
+                                                    paths.count, cache, searchInsidePhotosLibraries)
                 }
                 guard let root else { return begin(nil, 0) }
                 return root.withUnsafeFileSystemRepresentation { path in
