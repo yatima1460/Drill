@@ -162,6 +162,11 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
             changed.formUnion(insert(row, intoOutline: true))
         }
         outline.endUpdates()
+        if !changed.isEmpty, outline.numberOfRows > 0 {
+            // Resolve the row at the end before reloading a newly appended
+            // branch there. Otherwise AppKit searches unresolved rows by item.
+            _ = outline.item(atRow: outline.numberOfRows - 1)
+        }
         // The first child makes its parent expandable. Wait until insertions
         // finish before asking AppKit to reload or expand those visible items.
         for node in changed where node.isVisible {
