@@ -69,20 +69,29 @@ fn replacing_queries_debounces_and_drops_obsolete_rows_and_selection() {
     settled(&mut model);
     assert_ne!(drill_row_id(&model, 0), old);
     assert!(model.rows.get(old).is_none());
-    start(&mut model, "  ", false);
-    assert_eq!(model.status.to_str().unwrap(), "Type to search");
-    assert!(!model.can_stop());
+    let now = Instant::now();
+    model.query("  ", false, now);
+    assert_eq!(model.rows.len(), 0);
+    model.tick(now + Duration::from_millis(249));
+    assert_eq!(model.rows.len(), 0);
+    model.tick(now + Duration::from_millis(250));
+    assert_eq!(settled(&mut model).count, 2);
+
+    start(&mut model, "fuzzy:  ", false);
+    assert_eq!(settled(&mut model).count, 0);
 }
 
 #[test]
 fn pagination_uses_one_lookahead_and_continues_the_original_session() {
     let root = test_directory::private_temp_dir();
-    let mut model = Model::with_limits(Some(root.path().to_owned()), 2, 256);
     for file in ["a.file", "b.file"] {
         fs::write(root.path().join(file), b"").unwrap();
     }
-    start(&mut model, "file", false);
-    assert!(!settled(&mut model).can_continue);
+    let mut model = Model::with_limits(Some(root.path().to_owned()), 2, 256);
+    assert!(model.can_stop());
+    let state = settled(&mut model);
+    assert_eq!(state.count, 2);
+    assert!(!state.can_continue);
     for file in ["c.file", "d.file", "e.file"] {
         fs::write(root.path().join(file), b"").unwrap();
     }
@@ -109,7 +118,7 @@ fn pagination_uses_one_lookahead_and_continues_the_original_session() {
     );
     assert_eq!(model.status.to_str().unwrap(), "5 results");
 
-    start(&mut model, "file", false);
+    start(&mut model, "", false);
     assert!(settled(&mut model).can_continue);
     drill_stop(&mut model);
     drill_continue(&mut model);
@@ -206,7 +215,6 @@ fn backlog_requests_one_bounded_turn_and_idle_or_paused_scans_back_off() {
         fs::write(root.path().join(name), b"").unwrap();
     }
     let mut model = Model::with_limits(Some(root.path().to_owned()), 3, 1);
-    assert!(!drill_tick(&mut model).poll_again);
     let now = Instant::now();
     model.query("old", false, now);
     assert!(!drill_tick(&mut model).poll_again);

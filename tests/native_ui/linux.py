@@ -115,7 +115,8 @@ class Window:
     def query(self, text):
         self.desktop.click(self.entry)
         xdotool("key", "ctrl+a", "BackSpace")
-        xdotool("type", "--clearmodifiers", "--", text)
+        if text:
+            xdotool("type", "--clearmodifiers", "--", text)
 
     def row_count(self):
         return self.desktop.prop(self.table, "Table", "NRows")
@@ -151,11 +152,14 @@ class Window:
 def check_window(root, marker):
     window = Window()
     api = window.desktop
-    status = api.widget(window.frame, "Type to search", "Text")
     scope = api.widget(window.frame, "Search in", "Selection")
     first = "drill_native_unique_a.txt"
     second = "drill_native_unique_z.txt"
     files = sorted([first, second, "drill_native_unique.md"])
+
+    wait("blank startup results", lambda: sorted(window.names()), files)
+    wait("blank startup text", window.entry_text, "")
+    status = api.widget(window.frame, "3 results", "Text")
 
     # Verify initial focus, incremental queries and a glob in the actual entry.
     xdotool("type", "drill_native_unique")
@@ -223,11 +227,12 @@ def check_window(root, marker):
     # previous scan behind, including one that was stopped at its page limit.
     for index in range(10001):
         (root / f"paged-{index:05}.txt").touch()
-    for button, expected_count, expected_status in (
-        ("Continue", 10001, "10001 results"),
-        ("Stop", 10000, "Stopped · 10000 results"),
+    browse_count = sum(1 for _ in root.rglob("*"))
+    for query, button, expected_count, expected_status in (
+        ("", "Continue", browse_count, f"{browse_count} results"),
+        ("paged-*", "Stop", 10000, "Stopped · 10000 results"),
     ):
-        window.query("paged-*")
+        window.query(query)
         wait("paused search", lambda: api.name(status), "10000 results · More results available",
              timeout=60)
         wait("first page", window.row_count, 10000)
@@ -235,9 +240,10 @@ def check_window(root, marker):
         # by role so a hidden menu item cannot satisfy the test.
         control = api.widget(window.frame, button, role=ROLE_BUTTON)
         if button == "Continue":
-            # A fresh walk would find only 10,000 files. The original scan
-            # already delivered this row and must retain it when resumed.
-            delivered = root / window.cell_name(0)
+            # The original scan already delivered this file and must retain
+            # its row when resumed, even though a new scan could not find it.
+            names = (window.cell_name(index) for index in range(10000))
+            delivered = root / next(name for name in names if name.startswith("paged-"))
             delivered.unlink()
         api.click(control)
         wait("search after " + button, lambda: api.name(status), expected_status)
