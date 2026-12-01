@@ -14,18 +14,19 @@ from urllib.parse import quote
 
 
 RELEASES = "https://github.com/yatima1460/Drill/releases"
+PACKAGE_SECTIONS = {"macos": "Homebrew package", "linux": "AUR link"}
 STYLESHEET_LINK = '<link rel="stylesheet" href="styles.css" />'
 
 # Exact filenames keep source archives, checksums and other assets off the homepage.
 DOWNLOADS = {
     "macos-x86-64": [
-        ("Drill-macos-x86_64.dmg", ".dmg", "macOS Intel", None),
+        ("Drill-macos-x86_64.dmg", ".dmg", "macOS Intel", "apple-logo.svg"),
     ],
     "macos-arm64": [
-        ("Drill-macos-arm64.dmg", ".dmg", "macOS Apple silicon", None),
+        ("Drill-macos-arm64.dmg", ".dmg", "macOS Apple silicon", "apple-logo.svg"),
     ],
     "windows-x86-64": [
-        ("Drill-windows-x86_64.zip", ".zip", "Windows x86-64", None),
+        ("Drill-windows-x86_64.zip", ".zip", "Windows x86-64", "windows-logo.svg"),
     ],
     "linux-x86-64": [
         ("Drill-linux-amd64.deb", ".deb", "Linux x86-64", "debian-logo.svg"),
@@ -63,20 +64,16 @@ def render_downloads(cell, assets, tag):
     for name, label, platform, icon in DOWNLOADS.get(cell, []):
         if name not in assets:
             continue
-        styles = "btn btn-primary"
-        content = label
-        if icon:
-            styles += " btn-with-icon"
-            content = f'<img class="os-icon-img" src="{icon}" alt="" /> {label}'
+        content = f'<img class="os-icon-img" src="{icon}" alt="" /> {label}'
         href = f"{RELEASES}/download/{tag}/{quote(name, safe='')}"
         links.append(
-            f'<a class="{styles}" href="{escape(href)}" target="_blank" rel="noopener noreferrer" '
+            f'<a class="btn btn-primary btn-with-icon" href="{escape(href)}" target="_blank" rel="noopener noreferrer" '
             f'aria-label="Download {platform} {label} (opens in a new tab)">{content}</a>'
         )
     return " ".join(links) or "Unavailable"
 
 
-def render_table(assets, tag, aur):
+def render_table(assets, tag, packages):
     rows = []
     for platform, label in [
         ("macos", 'macOS <small class="download-note">13 or later</small>'),
@@ -88,8 +85,11 @@ def render_table(assets, tag, aur):
             cell = f"{platform}-{architecture}"
             downloads = render_downloads(cell, assets, tag)
             cells.append(f'<td><div class="download-cell" id="{cell}">{downloads}</div></td>')
-        if platform == "linux":
-            cells.append(f'<td><div class="download-cell" id="linux-packages">\n{indent(aur, "  ")}\n</div></td>')
+        if package := packages.get(platform):
+            cells.append(
+                f'<td><div class="download-cell" id="{platform}-packages">\n'
+                f'{indent(package, "  ")}\n</div></td>'
+            )
         else:
             cells.append("<td>—</td>")
         rows.append(f'<tr data-os="{platform}">\n' + indent("\n".join(cells), "  ") + "\n</tr>")
@@ -148,15 +148,18 @@ def render_homepage(source, stylesheet, release):
 
     if isinstance(tag, str) and tag.strip() and tag not in {".", ".."} and assets & known_assets:
         tag = quote(tag, safe="")
-        aur = dedent(release_section(source, "AUR link")["body"]).strip()
+        packages = {
+            platform: dedent(release_section(source, section)["body"]).strip()
+            for platform, section in PACKAGE_SECTIONS.items()
+        }
         for name, content in [
-            ("release downloads", render_table(assets, tag, aur)),
+            ("release downloads", render_table(assets, tag, packages)),
             ("release date", render_release_date(release, tag)),
         ]:
             section = release_section(source, name)
             source = replace_once(source, section[0], indent(content, section["indent"]) + "\n")
     else:
-        for name in ["AUR link", "release downloads", "release date"]:
+        for name in [*PACKAGE_SECTIONS.values(), "release downloads", "release date"]:
             section = release_section(source, name)
             source = replace_once(source, section[0], section["body"])
     return source

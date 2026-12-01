@@ -37,6 +37,14 @@
           <!-- Begin release downloads -->
           <div class="download-options" id="release-fallback">
             <a class="btn btn-primary" href="https://github.com/yatima1460/Drill/releases/latest">Download latest release</a>
+            <!-- Begin Homebrew package -->
+            <button type="button" class="btn btn-primary btn-with-icon" popovertarget="brew-commands" aria-label="brew (Homebrew install commands)">
+              <img class="os-icon-img" src="homebrew-logo.svg" alt="" /> brew
+            </button>
+            <section class="brew-popover" id="brew-commands" popover tabindex="0" aria-label="Homebrew install commands">
+              <pre><code>brew tap yatima1460/drill https://github.com/yatima1460/Drill.git&#10;brew install --cask yatima1460/drill/drill</code></pre>
+            </section>
+            <!-- End Homebrew package -->
             <!-- Begin AUR link -->
             <a class="btn btn-primary btn-with-icon" id="aur-download" href="https://aur.archlinux.org/packages/drill-search" target="_blank" rel="noopener noreferrer" aria-label="AUR (Arch User Repository, opens in a new tab)">
               <img class="os-icon-img" src="arch-linux-logo.svg" alt="" /> AUR

@@ -183,6 +183,28 @@ body {
   border: 1px solid var(--line);
 }
 
+button.btn {
+  font-family: inherit;
+  line-height: inherit;
+  cursor: pointer;
+}
+
+.brew-popover {
+  width: max-content;
+  max-width: calc(100% - 1.5rem);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 0.25rem 1rem #0003;
+}
+
+.brew-popover pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .btn-primary {
   color: #000;
   background: #fff;
