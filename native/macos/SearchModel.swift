@@ -134,8 +134,9 @@ final class SearchModel: ObservableObject {
     @Published var mode = SearchMode.files { didSet { if oldValue != mode { replaceSearch() } } }
     @Published var resultsView = ResultsViewMode.table
     @Published var selection: Data?
-    @Published private(set) var rows: [SearchRow] = [] { didSet { rowsRevision &+= 1 } }
-    private(set) var rowsRevision: UInt = 0
+    // Publish the revision so the subject does not retain the old array during each append.
+    private(set) var rows: [SearchRow] = [] { didSet { rowsRevision &+= 1 } }
+    @Published private(set) var rowsRevision: UInt = 0
     // Only the active Tree consumes deltas. The other views read rows directly.
     var onRowsChanged: ((RowChange) -> Void)?
     private(set) var sort: ResultSort?

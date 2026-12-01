@@ -147,6 +147,14 @@ func exerciseResultViews() throws {
             && label(resumedTree, resumedTree.selectedRow)?.stringValue == "Café"
     }
 
+    resumedTree.collapseItem(root)
+    model.append([sample("Café hidden.app", directory: false, parent: Data([0xfe, 0x2f]))])
+    try require(resumedTree.numberOfRows == 1 && model.selection == app.path,
+                "Streaming into a collapsed branch should preserve the hidden selection")
+    resumedTree.expandItem(root)
+    try require(resumedTree.numberOfRows == 13 && label(resumedTree, resumedTree.selectedRow)?.stringValue == "Café",
+                "Expanding the branch should show the newly streamed row and restore selection")
+
     model.mode = .apps
     model.query = "fuzzy:cafe"
     model.stop()

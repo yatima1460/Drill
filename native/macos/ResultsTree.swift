@@ -22,6 +22,12 @@ private final class ResultTreeNode: NSObject {
     var first: TreePosition
     var result: SearchRow?
     var children: [ResultTreeNode] = []
+    var expanded = false
+
+    // AppKit's row(forItem:) can scan its flattened outline. Parent disclosure
+    // state answers visibility in O(depth) even when a branch contains many hits.
+    var showsChildren: Bool { expanded && isVisible }
+    var isVisible: Bool { parent?.showsChildren ?? true }
 
     init(path: Data, first: TreePosition, parent: ResultTreeNode?) {
         self.path = path
@@ -158,13 +164,11 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         outline.endUpdates()
         // The first child makes its parent expandable. Wait until insertions
         // finish before asking AppKit to reload or expand those visible items.
-        for node in changed where outline.row(forItem: node) >= 0 {
+        for node in changed where node.isVisible {
             outline.reloadItem(node)
-            if !node.children.isEmpty, !disclosure.collapsed.contains(node.path) {
-                if !outline.isItemExpanded(node) {
-                    outline.expandItem(node)
-                    expand(node.children)
-                }
+            if !node.expanded, !node.children.isEmpty, !disclosure.collapsed.contains(node.path) {
+                outline.expandItem(node)
+                expand(node.children)
             }
         }
         restoreSelection()
@@ -192,9 +196,7 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         }
 
         func showingChildren(of parent: ResultTreeNode?) -> Bool {
-            guard intoOutline else { return false }
-            guard let parent else { return true }
-            return outline.row(forItem: parent) >= 0 && outline.isItemExpanded(parent)
+            intoOutline && (parent?.showsChildren ?? true)
         }
 
         func promote(_ node: ResultTreeNode) {
@@ -252,14 +254,17 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
 
     private func expand(_ nodes: [ResultTreeNode]) {
         for node in nodes where !node.children.isEmpty && !disclosure.collapsed.contains(node.path) {
-            if !outline.isItemExpanded(node) { outline.expandItem(node) }
+            if !node.expanded { outline.expandItem(node) }
             expand(node.children)
         }
     }
 
     private func restoreSelection() {
-        let selected = model.selection.flatMap { nodes[$0] }.map { outline.row(forItem: $0) } ?? -1
-        guard selected != outline.selectedRow else { return }
+        let current = outline.selectedRow
+        if current >= 0, let result = (outline.item(atRow: current) as? ResultTreeNode)?.result,
+           result.path == model.selection { return }
+        let selected = model.selection.flatMap { nodes[$0] }.flatMap { $0.isVisible ? outline.row(forItem: $0) : nil } ?? -1
+        guard selected != current else { return }
         if selected >= 0 {
             outline.selectRowIndexes(IndexSet(integer: selected), byExtendingSelection: false)
             outline.scrollRowToVisible(selected)
@@ -317,7 +322,7 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         let selected = outline.selectedRow
         if selected >= 0 {
             model.selection = (outline.item(atRow: selected) as? ResultTreeNode)?.result?.path
-        } else if let path = model.selection, let node = nodes[path], outline.row(forItem: node) >= 0 {
+        } else if let path = model.selection, nodes[path]?.isVisible == true {
             // AppKit may send the deselection after the collapse notification.
             // If the item became hidden, retain its path until it is visible again.
             model.selection = nil
@@ -331,14 +336,17 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
     }
 
     func outlineViewItemDidCollapse(_ notification: Notification) {
-        guard let node = notification.userInfo?["NSObject"] as? ResultTreeNode,
-              disclosure.collapsed.contains(node.path) else { return }
+        guard let node = notification.userInfo?["NSObject"] as? ResultTreeNode else { return }
+        node.expanded = false
+        guard disclosure.collapsed.contains(node.path) else { return }
         restoreSelection()
         applying = false
     }
 
     func outlineViewItemDidExpand(_ notification: Notification) {
-        guard !applying, let node = notification.userInfo?["NSObject"] as? ResultTreeNode else { return }
+        guard let node = notification.userInfo?["NSObject"] as? ResultTreeNode else { return }
+        node.expanded = true
+        guard !applying else { return }
         disclosure.collapsed.remove(node.path)
         applying = true
         expand(node.children)
