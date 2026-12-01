@@ -70,13 +70,6 @@ static void prepare_tree_collapse(DrillWindow *ui, HTREEITEM item) {
     }
 }
 
-static void show_tree_row(DrillWindow *ui, uint64_t row) {
-    ui->tree_hidden_id = 0;
-    HTREEITEM item = tree_row_item(ui, row);
-    TreeView_SelectItem(ui->tree, item);
-    if (item) TreeView_EnsureVisible(ui->tree, item);
-}
-
 static void append_tree_defaults(DrillWindow *ui, DrillTreeQueue *queue, DrillTreeQueue entries) {
     if (!entries.first) return;
     if (queue->last) ui->tree_slots[queue->last].next_default = entries.first;
@@ -91,6 +84,30 @@ static void confirm_tree_open(DrillWindow *ui, DrillTreeSlot *slot) {
 }
 
 static void apply_tree_defaults(DrillWindow *ui);
+
+static void show_tree_row(DrillWindow *ui, uint64_t row) {
+    ui->tree_hidden_id = 0;
+    HTREEITEM item = tree_row_item(ui, row);
+    bool syncing = ui->syncing;
+    ui->syncing = true;
+    TreeView_SelectItem(ui->tree, item);
+    if (item) {
+        TreeView_EnsureVisible(ui->tree, item);
+        // Revealing a selected path can expand ancestors while disclosure
+        // notifications are suppressed. Wake only branches attached to that path.
+        bool released = false;
+        for (HTREEITEM parent = TreeView_GetParent(ui->tree, item); parent;
+             parent = TreeView_GetParent(ui->tree, parent)) {
+            DrillTreeSlot *slot = tree_slot(ui, parent);
+            if (slot && tree_expanded(ui, parent)) {
+                released |= slot->waiting_for_open.first != 0;
+                confirm_tree_open(ui, slot);
+            }
+        }
+        if (released) apply_tree_defaults(ui);
+    }
+    ui->syncing = syncing;
+}
 
 static void tree_disclosure_changed(DrillWindow *ui, HTREEITEM item) {
     if (ui->syncing || ui->view != MENU_TREE) return;
