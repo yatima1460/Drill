@@ -259,6 +259,19 @@ fn is_black_hole_name(name: &str) -> bool {
         .any(|entry| name.eq_ignore_ascii_case(entry))
 }
 
+fn dir_name_tier(name: &str) -> SubtreeTier {
+    if name.ends_with('~') || ends_with_ignore_ascii_case(name, ".app") {
+        return SubtreeTier::SystemHidden;
+    }
+    if is_black_hole_name(name) {
+        return SubtreeTier::BlackHole;
+    }
+    if name.starts_with('.') && name != "." && name != ".." {
+        return SubtreeTier::SystemHidden;
+    }
+    SubtreeTier::User
+}
+
 fn is_windows_game_root(components: &[&str]) -> bool {
     if components.len() == 1 && starts_with_ignore_ascii_case(components[0], "ue_") {
         return true;
@@ -328,12 +341,16 @@ impl PriorityContext {
         {
             return true;
         }
-        if parsed.root == PathRoot::WindowsDrive(b'c')
-            && parsed.components.first().is_some_and(|first| {
-                first.eq_ignore_ascii_case("windows") || first.eq_ignore_ascii_case("programdata")
-            })
-        {
-            return true;
+        if let PathRoot::WindowsDrive(drive) = parsed.root {
+            if parsed.components.first().is_some_and(|first| {
+                first.eq_ignore_ascii_case("$Recycle.Bin")
+                    || first.eq_ignore_ascii_case("System Volume Information")
+                    || (drive == b'c'
+                        && (first.eq_ignore_ascii_case("windows")
+                            || first.eq_ignore_ascii_case("programdata")))
+            }) {
+                return true;
+            }
         }
         self.system_roots.iter().any(|root| {
             parsed
@@ -426,7 +443,9 @@ impl PriorityContext {
         let parsed = parse_path_with(&text, self.platform.windows_separators());
         let leaf = parsed.components.last().copied().unwrap_or("");
         let effective_system_attr = system_attribute && !parsed.components.is_empty();
-        let base = self.dir_tier_parsed(&parsed, leaf, effective_system_attr);
+        let base = self
+            .dir_tier_parsed(&parsed, leaf, effective_system_attr)
+            .max(self.root_ancestor_tier(&parsed));
         if base != SubtreeTier::User {
             return base;
         }
@@ -435,6 +454,29 @@ impl PriorityContext {
         } else {
             SubtreeTier::User
         }
+    }
+
+    fn root_ancestor_tier(&self, parsed: &ParsedPath<'_>) -> SubtreeTier {
+        let components = self
+            .home
+            .as_ref()
+            .and_then(|home| parsed.strip_prefix(home.root, &home.components, self.platform))
+            .unwrap_or_else(|| match parsed.root {
+                PathRoot::WindowsUnc => parsed.components.get(2..).unwrap_or_default(),
+                _ => &parsed.components,
+            });
+        let Some((_, ancestors)) = components.split_last() else {
+            return SubtreeTier::User;
+        };
+        ancestors
+            .iter()
+            // The path-level rule for Windows AppData exempts Local\Programs.
+            .filter(|name| {
+                self.platform != PlatformPolicy::Windows || !name.eq_ignore_ascii_case("appdata")
+            })
+            .map(|name| dir_name_tier(name))
+            .max()
+            .unwrap_or(SubtreeTier::User)
     }
 
     pub(crate) fn dir_tier(&self, path: &Path, name: &str, system_attribute: bool) -> SubtreeTier {
@@ -457,14 +499,9 @@ impl PriorityContext {
         if system_attribute || self.is_system_prefix(parsed) {
             return SubtreeTier::SystemHidden;
         }
-        if leaf.ends_with('~') || ends_with_ignore_ascii_case(leaf, ".app") {
-            return SubtreeTier::SystemHidden;
-        }
-        if is_black_hole_name(leaf) {
-            return SubtreeTier::BlackHole;
-        }
-        if leaf.starts_with('.') && leaf != "." && leaf != ".." {
-            return SubtreeTier::SystemHidden;
+        let name_tier = dir_name_tier(leaf);
+        if name_tier != SubtreeTier::User {
+            return name_tier;
         }
         if self.is_windows_appdata_black_hole(parsed) || self.is_home_library(parsed) {
             return SubtreeTier::BlackHole;
@@ -562,6 +599,10 @@ mod tests {
             (r"C:\Users\alice\AppData\Roaming", SubtreeTier::BlackHole),
             (r"C:\Users\alice\AppData\Local", SubtreeTier::BlackHole),
             (r"C:\Users\alice\AppData\Local\Programs", SubtreeTier::User),
+            (
+                r"C:\Users\alice\AppData\Local\Programs\VSCode",
+                SubtreeTier::User,
+            ),
             (r"C:\", SubtreeTier::User),
             (r"C:\Windows", SubtreeTier::SystemHidden),
             (r"C:\ProgramData", SubtreeTier::SystemHidden),
@@ -734,6 +775,33 @@ mod tests {
     }
 
     #[test]
+    fn roots_inside_demoted_subtrees_keep_their_ancestor_tier() {
+        let mac = PriorityContext::with_policy(
+            Some(Path::new("/Users/alice")),
+            &[],
+            PlatformPolicy::MacOs,
+        );
+        for (path, expected) in [
+            ("/Users/alice/repo/.git/objects", SubtreeTier::BlackHole),
+            (
+                "/Users/alice/node_modules/chalk/src",
+                SubtreeTier::BlackHole,
+            ),
+            ("/Users/alice/.hidden/.git", SubtreeTier::SystemHidden),
+            (
+                "/Applications/Foo.app/Contents/Resources",
+                SubtreeTier::SystemHidden,
+            ),
+            ("/.Spotlight-V100/Store-V2", SubtreeTier::SystemHidden),
+            ("/Users/alice/Desktop", SubtreeTier::CuratedRoot),
+            ("/Users/alice/Desktop/project", SubtreeTier::User),
+            ("/Users/alice/node_modules-backup/src", SubtreeTier::User),
+        ] {
+            assert_eq!(mac.root_tier(Path::new(path), false), expected, "{path}");
+        }
+    }
+
+    #[test]
     fn dot_hidden_outranks_parent_library_or_appdata_and_policy_is_platform_scoped() {
         let mac = PriorityContext::with_policy(
             Some(Path::new("/Users/alice")),
@@ -822,6 +890,30 @@ mod tests {
             win.dir_tier(Path::new("relative/ignored/file"), "file", false),
             SubtreeTier::User
         );
+    }
+
+    #[test]
+    fn windows_drive_maintenance_subtrees_are_system_without_an_attribute() {
+        let win = PriorityContext::with_policy(None, &[], PlatformPolicy::Windows);
+        for (path, expected) in [
+            (r"D:\$RECYCLE.BIN", SubtreeTier::SystemHidden),
+            (r"D:\$Recycle.Bin\SID", SubtreeTier::SystemHidden),
+            (
+                r"\\?\E:\System Volume Information",
+                SubtreeTier::SystemHidden,
+            ),
+            (
+                r"E:\System Volume Information\Index",
+                SubtreeTier::SystemHidden,
+            ),
+            (r"E:\Projects\$Recycle.Bin\SID", SubtreeTier::User),
+            (r"E:\Projects\System Volume Information", SubtreeTier::User),
+            (r"E:\System Volume Information Backup", SubtreeTier::User),
+            (r"\\server\share\$Recycle.Bin\SID", SubtreeTier::User),
+        ] {
+            assert_eq!(win.root_tier(Path::new(path), false), expected, "{path}");
+            assert_eq!(win.dir_tier(Path::new(path), "", false), expected, "{path}");
+        }
     }
 
     #[test]
