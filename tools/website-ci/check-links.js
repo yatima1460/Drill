@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { globSync, readFileSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { globSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { setImmediate } from "node:timers/promises";
-import { runInNewContext } from "node:vm";
 import { parse, walk } from "css-tree";
+import { HtmlValidate } from "html-validate";
 import { parseHTML } from "linkedom";
 
 const site = new URL("../../docs/", import.meta.url);
@@ -27,17 +29,36 @@ function checkLinks(document, page) {
   }
 }
 
-for (const page of globSync("**/*.html", { cwd: site })) {
-  checkLinks(parseHTML(localFile(page)).document, page);
-}
-for (const file of globSync("**/*.css", { cwd: site })) {
-  walk(parse(localFile(file)), {
+function checkStylesheetLinks(css, page) {
+  walk(parse(css), {
     visit: "Url",
-    enter(node) { checkLocal(node.value, file); },
+    enter(node) { checkLocal(node.value, page); },
   });
 }
 
-// Exercise the real release script on the static page without contacting GitHub.
+function checkScriptFree(document) {
+  assert.equal(document.querySelectorAll("script").length, 0);
+  for (const element of document.querySelectorAll("*")) {
+    for (const attribute of element.attributes) {
+      assert.doesNotMatch(attribute.name, /^on/i);
+      if (["action", "formaction", "href", "src"].includes(attribute.name)) {
+        assert.doesNotMatch(attribute.value, /^\s*javascript:/i);
+      }
+    }
+  }
+}
+
+for (const page of globSync("**/*.html", { cwd: site })) {
+  const { document } = parseHTML(localFile(page));
+  checkScriptFree(document);
+  // Jekyll resolves layout URLs when it builds the Markdown pages.
+  if (!page.startsWith("_layouts" + sep)) checkLinks(document, page);
+}
+for (const file of globSync("**/*.css", { cwd: site })) {
+  checkStylesheetLinks(localFile(file), file);
+}
+
+// Exercise the same renderer as the Pages build without contacting GitHub.
 const aur = "https://aur.archlinux.org/packages/drill-search";
 const releases = "https://github.com/yatima1460/Drill/releases";
 const cells = ["macos-x86-64", "macos-arm64", "windows-x86-64", "windows-arm64", "linux-x86-64", "linux-arm64"];
@@ -76,60 +97,80 @@ function checkFallback(document) {
   const fallback = document.querySelector("#release-fallback");
   assert.equal(fallback.hidden, false);
   assert.ok(fallback.querySelector(`a[href="${releases}/latest"]`));
-  assert.equal(document.querySelector("#download-table").hidden, true);
-  assert.equal(document.querySelectorAll("#download-table a").length, 0);
+  assert.equal(document.querySelector("#download-table"), null);
+  assert.equal(document.querySelector("#release-date a").getAttribute("href"), releases + "/latest");
   checkAur(document, fallback);
 }
 
 checkFallback(parseHTML(localFile("index.html")).document);
 
-async function renderRelease(response, navigator = { platform: "Linux", userAgent: "Linux" }) {
-  const { document } = parseHTML(localFile("index.html"));
-  const script = document.querySelector('script[src="releases.js"]');
-  assert.ok(script, "index.html must load releases.js");
-  let requested;
-  runInNewContext(localFile(script.getAttribute("src")), {
-    document,
-    navigator,
-    fetch: async url => {
-      requested = url;
-      return response();
-    },
-  });
-  await setImmediate();
-  assert.equal(requested, "https://api.github.com/repos/yatima1460/Drill/releases/latest");
+const temp = mkdtempSync(join(tmpdir(), "drill-website-"));
+const source = join(root, "index.html");
+const stylesheet = join(root, "styles.css");
+const renderer = fileURLToPath(new URL("render-release.py", import.meta.url));
+const jsonFile = join(temp, "release.json");
+const output = join(temp, "site", "index.html");
+const validator = new HtmlValidate(JSON.parse(readFileSync(new URL("htmlvalidate.json", import.meta.url), "utf8")));
+
+async function renderRelease(release, css = stylesheet) {
+  const args = [renderer, "--source", source, "--stylesheet", css, "--output", output];
+  if (release !== undefined) {
+    writeFileSync(jsonFile, JSON.stringify(release));
+    args.push("--release-json", jsonFile);
+  }
+  execFileSync("python3", args);
+  const html = readFileSync(output, "utf8");
+  const report = await validator.validateString(html, output);
+  assert.ok(report.valid, JSON.stringify(report.results, null, 2));
+  const { document } = parseHTML(html);
   assert.equal(document.querySelector(".release-feed a").getAttribute("href"), releases + ".atom");
-  assert.equal(document.querySelector("#release-date a").getAttribute("href"), releases + "/latest");
+  assert.equal(document.querySelector('link[href="styles.css"]'), null, "layout CSS must ship inside the generated HTML");
+  const style = document.querySelector("style").textContent;
+  assert.equal(style, "\n" + readFileSync(css, "utf8"));
+  const hash = createHash("sha256").update(style).digest("base64");
+  const csp = document.querySelector('meta[http-equiv="Content-Security-Policy"]').content;
+  assert.ok(csp.includes(`style-src 'sha256-${hash}' `));
+  assert.doesNotMatch(csp, /connect-src|script-src|api\.github\.com/);
+  checkScriptFree(document);
   checkLinks(document, "index.html");
+  checkStylesheetLinks(style, "index.html");
   return document;
 }
 
-for (const [expected, navigator, currentOs] of [
-  [olderRelease, { platform: "MacIntel", userAgent: "Mac OS" }, "macos"],
-  [fullRelease, { platform: "Linux", userAgent: "Linux" }, "linux"],
-  [partialRelease, { platform: "Linux", userAgent: "Linux; Android" }, undefined],
-]) {
-  const assets = [...Object.values(expected).flat().reverse(), ...unknown].map(name => ({ name }));
-  // Duplicate and malformed asset entries should not produce extra links.
+async function checkRelease(expected, title) {
+  const assets = [...Object.values(expected).flat().reverse(), ...unknown].map(name => ({
+    name, browser_download_url: "https://example.com/ignored",
+  }));
   assets.push(assets[0], null, {});
-  const release = { tag_name: "test/v1", published_at: "2026-11-27T13:35:51Z", assets };
-  const document = await renderRelease(() => ({ ok: true, json: async () => release }), navigator);
+  const release = {
+    name: title,
+    tag_name: "test/v1&preview",
+    created_at: "2026-10-25T13:35:51Z",
+    published_at: "2026-11-27T13:35:51Z",
+    assets,
+  };
+  const document = await renderRelease(release);
   const table = document.querySelector("#download-table");
   assert.equal(table.hidden, false);
-  assert.equal(document.querySelector("#release-fallback").hidden, true);
-  assert.equal(document.querySelector("#release-date time").getAttribute("datetime"), "2026-11-27T13:35:51.000Z");
+  assert.equal(document.querySelector("#release-fallback"), null);
+  assert.equal(document.querySelector("#release-date a").getAttribute("href"), releases + "/tag/test%2Fv1%26preview");
+  assert.equal(document.querySelector("#release-date a").textContent, title || release.tag_name);
+  const date = document.querySelector("#release-date time");
+  assert.equal(date.getAttribute("datetime"), "2026-11-27");
+  assert.equal(date.textContent, "Nov 27, 2026");
+  assert.match(document.querySelector("#release-date").textContent, /Nov 27, 2026$/);
   assert.deepEqual(Array.from(table.querySelectorAll('th[scope="col"]'), th => th.textContent), ["Platform", "x86-64", "ARM64", "Packages"]);
   const rows = table.querySelectorAll("tbody tr");
   assert.deepEqual(Array.from(rows, row => row.children.length), [4, 4, 4]);
   const packageCell = table.querySelector('[data-os="linux"] td:last-child');
   checkAur(document, packageCell);
   assert.match(table.querySelector('[data-os="macos"] th').textContent, /macOS 13 or later/);
-  assert.equal(table.querySelector(".download-current-row")?.getAttribute("data-os"), currentOs);
+  assert.doesNotMatch(table.textContent, /Your OS/);
   const actualCells = table.querySelectorAll("td .download-cell:not(#linux-packages)");
   assert.deepEqual(Array.from(actualCells, cell => cell.id), cells);
   for (const cell of actualCells) {
     const links = Array.from(cell.querySelectorAll("a"));
-    assert.deepEqual(links.map(link => link.getAttribute("href")), (expected[cell.id] ?? []).map(name => `${releases}/download/test%2Fv1/${name}`), cell.id);
+    assert.deepEqual(links.map(link => link.getAttribute("href")), (expected[cell.id] ?? []).map(name => `${releases}/download/test%2Fv1%26preview/${name}`), cell.id);
     if (!links.length) assert.equal(cell.textContent, "Unavailable", cell.id);
     if (links.length && extensionLabels[cell.id]) {
       const [extension, platform] = extensionLabels[cell.id];
@@ -139,11 +180,22 @@ for (const [expected, navigator, currentOs] of [
   }
 }
 
-for (const response of [
-  () => ({ ok: false }),
-  () => { throw new Error("Offline"); },
-  () => ({ ok: true, json: async () => ({ assets: [{ name: "Drill-linux-arm64.deb" }] }) }),
-  () => ({ ok: true, json: async () => ({ tag_name: "test", assets: unknown.map(name => ({ name })) }) }),
-]) {
-  checkFallback(await renderRelease(response));
+try {
+  await checkRelease(olderRelease);
+  await checkRelease(fullRelease, 'Preview <em>release</em> & "notes"');
+  await checkRelease(partialRelease, "Partial release");
+  const relativeCss = join(temp, "styles.css");
+  writeFileSync(relativeCss, localFile("styles.css") + "\n.brand-mark { background-image: url(drill.svg); }\n");
+  checkFallback(await renderRelease(undefined, relativeCss));
+  for (const release of [
+    undefined,
+    null,
+    { assets: [{ name: "Drill-linux-arm64.deb" }] },
+    { tag_name: "..", assets: [{ name: "Drill-linux-arm64.deb" }] },
+    { tag_name: "test", assets: unknown.map(name => ({ name })) },
+  ]) {
+    checkFallback(await renderRelease(release));
+  }
+} finally {
+  rmSync(temp, { recursive: true, force: true });
 }

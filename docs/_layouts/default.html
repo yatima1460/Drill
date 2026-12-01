@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{{ page.title | default: site.title | escape }} | Drill</title>
+    <link rel="icon" type="image/svg+xml" href="{{ '/drill.svg' | relative_url }}" />
+    <link rel="stylesheet" href="{{ '/styles.css' | relative_url }}" />
+  </head>
+  <body class="documentation-page">
+    <header class="docs-navigation">
+      <a href="{{ '/' | relative_url }}">Drill home</a>
+      <a href="https://github.com/yatima1460/Drill">GitHub</a>
+    </header>
+    <main class="section documentation">
+      {{ content }}
+    </main>
+  </body>
+</html>
