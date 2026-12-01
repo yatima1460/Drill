@@ -226,8 +226,11 @@ def check_views(window, root, first, second):
     ):
         xdotool("key", key)
         wait(f"search entry {key} crosses only actionable tree results", tree_selected, selected)
+    parent = window.cell(visible_tree_names().index(root.name), tree)
+    api.click(parent, count=2)
+    wait("synthetic folder label can collapse the branch", lambda: first in visible_tree_names(), False)
     window.set_view("Table")
-    wait("tree keyboard selection follows the result back to table", window.selected, [1])
+    wait("synthetic folder label preserves the selected result", window.selected, [1])
 
 
 def check_display_preferences(window, config_path):
