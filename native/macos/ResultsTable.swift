@@ -37,7 +37,10 @@ final class ResultCell: NSTableCellView {
         super.init(frame: .zero)
         let text = NSTextField(labelWithString: "")
         text.translatesAutoresizingMaskIntoConstraints = false
+        text.usesSingleLineMode = true
+        text.maximumNumberOfLines = 1
         text.lineBreakMode = column == .path ? .byTruncatingMiddle : .byTruncatingTail
+        text.allowsExpansionToolTips = column == .name
         text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         addSubview(text)
         textField = text
@@ -74,17 +77,15 @@ final class ResultCell: NSTableCellView {
         } else {
             textField?.stringValue = string
         }
-        textField?.toolTip = column == .name ? row.displayPath : nil
         toolTip = column == .name ? nil : column == .path ? row.displayPath : string
         if let icon, icon.rootView.row?.hasSameIcon(as: row) != true {
             icon.rootView = ResultArtwork(row: row, defaults: defaults)
         }
     }
 
-    func displayAncestor(name: String, path: String) {
+    func displayAncestor(name: String) {
         textField?.font = Self.bodyFont
         textField?.stringValue = name
-        textField?.toolTip = path
         if let icon, icon.rootView.row != nil {
             icon.rootView = ResultArtwork(row: nil, defaults: defaults)
         }
