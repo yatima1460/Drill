@@ -522,7 +522,9 @@ jobs:
           DMG_NAME: ${{ needs.sign-macos.outputs.dmg-name }}
           EXPECTED_SHA256: ${{ needs.sign-macos.outputs.dmg-sha256 }}
         run: |
-          latest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
+          snapshot="$RUNNER_TEMP/last-drill-release.json"
+          python3 .github/ci/latest-release.py --output "$snapshot" >/dev/null
+          latest=$(jq -r '.tag_name // ""' "$snapshot")
           if [[ "$latest" =~ ^rust-release-[0-9]+-[0-9]+$ ]]; then
             case $(gh api "repos/$GH_REPO/compare/$COMMIT_SHA...$latest" --jq .status) in
               ahead|identical)
@@ -549,7 +551,7 @@ jobs:
               exit 1
             fi
           done
-          gh release create "rust-release-${RUN_ID}-${RUN_ATTEMPT}" "${linux_packages[@]}" "dist/macos/$DMG_NAME" dist/windows/*.zip --target "$COMMIT_SHA" --title "Rust release ${RUN_NUMBER}" --generate-notes
+          gh release create "rust-release-${RUN_ID}-${RUN_ATTEMPT}" "${linux_packages[@]}" "dist/macos/$DMG_NAME" dist/windows/*.zip --target "$COMMIT_SHA" --title "Rust release ${RUN_NUMBER}" --generate-notes --latest
   release-website:
     name: Refresh the release website
     needs: release
