@@ -87,9 +87,12 @@ func exerciseResultViews() throws {
     try driver.wait("Grid should retain focus and the selected filename") {
         guard let grid = grid() else { return false }
         let index = IndexPath(item: 0, section: 0)
-        let field = grid.item(at: index)?.textField
+        guard let field = grid.item(at: index)?.textField, field.stringValue == "Café" else { return false }
+        let paragraph = field.attributedStringValue.attribute(.paragraphStyle, at: 0, effectiveRange: nil)
+            as? NSParagraphStyle
         return grid.numberOfItems(inSection: 0) == 4 && grid.selectionIndexPaths == [index]
-            && field?.stringValue == "Café" && emphasized(field, at: 0) && window.firstResponder === grid
+            && emphasized(field, at: 0) && paragraph?.alignment == .center
+            && window.firstResponder === grid
     }
     let sort = ResultSort(column: .name, ascending: false)
     model.setSort(sort)
@@ -169,16 +172,18 @@ func exerciseResultViews() throws {
         (0..<resumedTree.numberOfRows).lazy.compactMap { label(resumedTree, $0) }
             .first { $0.stringValue == name }
     }
-    let bundlePath = String(decoding: prefix + Data("Navigation.ApP".utf8), as: UTF8.self)
-    try require(branchLabel("Navigation")?.toolTip == bundlePath,
-                "Synthetic app directory should hide its suffix and keep its full path")
+    guard let bundleLabel = branchLabel("Navigation") else {
+        throw WindowFailure("Synthetic app directory should hide its suffix")
+    }
+    try require(bundleLabel.allowsExpansionToolTips && bundleLabel.toolTip == nil,
+                "A synthetic directory name should use native expansion for clipped text")
     defaults.set(true, forKey: InterfacePreferences.appExtensionsKey)
     try driver.wait("Show .app extensions should redraw synthetic folder names") {
-        branchLabel("Navigation.ApP")?.toolTip == bundlePath
+        branchLabel("Navigation.ApP") != nil
     }
     defaults.set(false, forKey: InterfacePreferences.appExtensionsKey)
     try driver.wait("Synthetic app directory suffix should hide again") {
-        branchLabel("Navigation")?.toolTip == bundlePath
+        branchLabel("Navigation") != nil
     }
 
     resumedTree.collapseItem(root)
@@ -228,7 +233,55 @@ func exerciseResultViews() throws {
 
     // One supplementary character before a normalized literal occupies two UTF-16 units.
     let sampleText = ResultNameHighlight(query: "regex:café", apps: false)
-        .text(for: "🌻café", displayedName: "🌻café", font: .systemFont(ofSize: 13))
+        .text(for: "🌻café", displayedName: "🌻café", font: .systemFont(ofSize: 13),
+              alignment: .natural, lineBreakMode: .byTruncatingTail)
     try require(!emphasized(sampleText, at: 1) && emphasized(sampleText, at: 2),
                 "Filename match offsets should address the correct UTF-16 character")
+
+    let longFile = sample("Film 1080p with a long title and extra words.mkv", directory: false)
+    model.mode = .files
+    model.query = "1080p"
+    model.stop()
+    model.append([longFile])
+    model.resultsView = .table
+    try driver.wait("A long filename should appear with its match highlighted") {
+        guard let table = table(), table.numberOfColumns == 4 else { return false }
+        return label(table, 0)?.stringValue == longFile.name && emphasized(label(table, 0), at: 5)
+    }
+    guard let filenameTable = table() else { throw WindowFailure("Missing Table") }
+    filenameTable.columnAutoresizingStyle = .noColumnAutoresizing
+    func resizeNameColumn(to width: CGFloat) throws -> NSTextField {
+        filenameTable.tableColumns[0].width = width
+        filenameTable.layoutSubtreeIfNeeded()
+        guard let field = label(filenameTable, 0) else { throw WindowFailure("Missing long filename") }
+        field.superview?.layoutSubtreeIfNeeded()
+        return field
+    }
+    let narrowLabel = try resizeNameColumn(to: 110)
+    let oneLineHeight = NSTextField(labelWithString: "Film").intrinsicContentSize.height
+    try require(narrowLabel.frame.width <= 65 && narrowLabel.frame.height <= oneLineHeight + 1,
+                "A narrow highlighted filename should occupy one line")
+    let paragraph = narrowLabel.attributedStringValue.attribute(.paragraphStyle, at: 5, effectiveRange: nil)
+        as? NSParagraphStyle
+    try require(narrowLabel.usesSingleLineMode && narrowLabel.maximumNumberOfLines == 1
+                && paragraph?.lineBreakMode == .byTruncatingTail,
+                "A highlighted filename should truncate at the end of one line")
+    try require(narrowLabel.allowsExpansionToolTips && narrowLabel.toolTip == nil
+                && narrowLabel.expansionFrame(withFrame: narrowLabel.bounds).width > narrowLabel.bounds.width,
+                "The clipped filename should offer a native expansion tooltip with its full text")
+    let pathLabel = label(filenameTable, 0, 1)
+    try require(pathLabel?.lineBreakMode == .byTruncatingMiddle && pathLabel?.superview?.toolTip == longFile.displayPath,
+                "The Path column should keep its middle truncation and full path tooltip")
+    let wideLabel = try resizeNameColumn(to: 500)
+    try require(wideLabel.expansionFrame(withFrame: wideLabel.bounds).isEmpty,
+                "The filename should stop offering an expansion tooltip when it fits")
+    _ = try resizeNameColumn(to: 110)
+    defaults.set(false, forKey: InterfacePreferences.matchHighlightsKey)
+    try driver.wait("Turning off highlighting should retain the full single-line filename") {
+        guard let field = label(filenameTable, 0) else { return false }
+        field.superview?.layoutSubtreeIfNeeded()
+        return field.stringValue == longFile.name && !emphasized(field, at: 5)
+            && field.frame.height <= oneLineHeight + 1 && field.usesSingleLineMode
+            && field.expansionFrame(withFrame: field.bounds).width > field.bounds.width
+    }
 }

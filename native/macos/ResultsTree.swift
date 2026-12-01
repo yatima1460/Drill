@@ -314,7 +314,7 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         } else {
             let name = resultDisplayName(node.name, isDirectory: true,
                                          showingAppExtensions: presentation?.appearance.showAppExtensions ?? false)
-            cell.displayAncestor(name: name, path: String(decoding: node.path, as: UTF8.self))
+            cell.displayAncestor(name: name)
         }
     }
 

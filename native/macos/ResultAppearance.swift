@@ -27,7 +27,8 @@ final class ResultNameHighlight {
     }
 
     @MainActor
-    func text(for name: String, displayedName: String, font: NSFont) -> NSAttributedString {
+    func text(for name: String, displayedName: String, font: NSFont,
+              alignment: NSTextAlignment, lineBreakMode: NSLineBreakMode) -> NSAttributedString {
         let spans = Spans()
         if let handle {
             name.withCString {
@@ -37,7 +38,10 @@ final class ResultNameHighlight {
             }
         }
 
-        let text = NSMutableAttributedString(string: displayedName, attributes: [.font: font])
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        paragraph.lineBreakMode = lineBreakMode
+        let text = NSMutableAttributedString(string: displayedName, attributes: [.font: font, .paragraphStyle: paragraph])
         guard !spans.ranges.isEmpty else { return text }
         let emphasis = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
         let bytes = displayedName.utf8
@@ -71,7 +75,8 @@ struct ResultPresentation {
     func displayName(of row: SearchRow, in field: NSTextField, font: NSFont) {
         let displayedName = row.displayName(showingAppExtensions: appearance.showAppExtensions)
         if let highlight {
-            field.attributedStringValue = highlight.text(for: row.name, displayedName: displayedName, font: font)
+            field.attributedStringValue = highlight.text(for: row.name, displayedName: displayedName, font: font,
+                                                         alignment: field.alignment, lineBreakMode: field.lineBreakMode)
         } else {
             field.stringValue = displayedName
         }
