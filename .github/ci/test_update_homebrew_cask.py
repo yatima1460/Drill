@@ -42,7 +42,6 @@ class CaskRelease(unittest.TestCase):
             "draft": False,
             "prerelease": False,
             "published_at": "2026-12-01T10:00:00Z",
-            "body": f"Signed Drill-macos-arm64.dmg SHA-256: {DIGEST}\n\n## What's Changed\n",
             "assets": [self.asset],
         }
         lines = CURRENT_CASK.splitlines(keepends=True)
@@ -93,17 +92,15 @@ class CaskRelease(unittest.TestCase):
         self.assertEqual(self.api.call_args, call("contents/Casks/drill.rb?ref=main"))
         self.assertEqual(select(["Casks/drill.rb"], "push"), (set(), False))
 
-    def test_dry_run_and_recovery_use_the_original_signing_note(self):
-        self.assertIn("Would update Casks/drill.rb", self.reconcile(signed_sha256=None, dry_run=True))
+    def test_dry_run_checks_release_without_committing_the_update(self):
+        self.assertIn("Would update Casks/drill.rb", self.reconcile(dry_run=True))
         self.assertEqual(self.api.call_args, call("contents/Casks/drill.rb?ref=main"))
-        self.assertIn("Updated Casks/drill.rb", self.reconcile(signed_sha256=None))
-        line = self.release["body"].splitlines()[0]
-        for body in ("", "Generated notes\n" + line, line + "\n" + line, line + " bad"):
-            with self.subTest(body=body):
-                self.release["body"] = body
-                with self.assertRaisesRegex(ValueError, "single signing digest"):
-                    self.reconcile(signed_sha256=None)
-                self.assertEqual(self.api.call_args, call(f"git/ref/tags/{TAG}"))
+
+    def test_empty_signing_output_stops_before_requesting_release_data(self):
+        with self.assertRaisesRegex(ValueError, "SHA-256 output of the signing job"):
+            self.reconcile(signed_sha256="")
+        self.api.assert_not_called()
+        self.download.assert_not_called()
 
     def test_newer_canonical_release_skips_stale_update(self):
         newer = "rust-release-901-1"

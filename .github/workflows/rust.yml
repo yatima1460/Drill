@@ -484,7 +484,6 @@ jobs:
     outputs:
       published-tag: ${{ steps.publish.outputs.published-tag }}
       published-dmg-sha256: ${{ steps.publish.outputs.published-dmg-sha256 }}
-      recovery-tag: ${{ steps.publish.outputs.recovery-tag }}
     concurrency:
       group: production-app-release
       cancel-in-progress: false
@@ -532,19 +531,8 @@ jobs:
           latest=$(jq -r '.tag_name // ""' "$snapshot")
           if [[ "$latest" =~ ^rust-release-[0-9]+-[0-9]+$ ]]; then
             case $(gh api "repos/$GH_REPO/compare/$COMMIT_SHA...$latest" --jq .status) in
-              ahead)
+              ahead|identical)
                 echo "Release $latest already covers $COMMIT_SHA."
-                exit 0
-                ;;
-              identical)
-                echo "Release $latest already covers $COMMIT_SHA."
-                if [[ "$latest" =~ ^rust-release-${RUN_ID}-([1-9][0-9]*)$ ]] &&
-                    (( BASH_REMATCH[1] < RUN_ATTEMPT )); then
-                  target=$(gh api "repos/$GH_REPO/releases/tags/$latest" --jq .target_commitish)
-                  if [[ "$target" == "$COMMIT_SHA" ]]; then
-                    echo "recovery-tag=$latest" >> "$GITHUB_OUTPUT"
-                  fi
-                fi
                 exit 0
                 ;;
               behind) ;;
@@ -569,8 +557,7 @@ jobs:
           done
           tag="rust-release-${RUN_ID}-${RUN_ATTEMPT}"
           gh release create "$tag" "${linux_packages[@]}" "dist/macos/$DMG_NAME" dist/windows/*.zip \
-            --target "$COMMIT_SHA" --title "Rust release ${RUN_NUMBER}" --latest --generate-notes \
-            --notes "Signed $DMG_NAME SHA-256: $EXPECTED_SHA256"
+            --target "$COMMIT_SHA" --title "Rust release ${RUN_NUMBER}" --latest --generate-notes
           echo "published-tag=$tag" >> "$GITHUB_OUTPUT"
           echo "published-dmg-sha256=$EXPECTED_SHA256" >> "$GITHUB_OUTPUT"
   release-homebrew:
@@ -578,7 +565,7 @@ jobs:
     needs: release
     if: >-
       ${{ !cancelled() && needs.release.result == 'success' &&
-          (needs.release.outputs.published-tag != '' || needs.release.outputs.recovery-tag != '') }}
+          needs.release.outputs.published-tag != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency:
@@ -596,14 +583,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PUBLISHED_TAG: ${{ needs.release.outputs.published-tag }}
           SIGNED_SHA256: ${{ needs.release.outputs.published-dmg-sha256 }}
-          RECOVERY_TAG: ${{ needs.release.outputs.recovery-tag }}
         run: |
-          if [[ -n "$PUBLISHED_TAG" ]]; then
-            args=(--tag "$PUBLISHED_TAG" --signed-sha256 "$SIGNED_SHA256")
-          else
-            args=(--tag "$RECOVERY_TAG" --recover-published)
-          fi
-          python3 .github/ci/update-homebrew-cask.py --commit "$GITHUB_SHA" "${args[@]}"
+          python3 .github/ci/update-homebrew-cask.py \
+            --tag "$PUBLISHED_TAG" --commit "$GITHUB_SHA" --signed-sha256 "$SIGNED_SHA256"
   release-website:
     name: Refresh the release website
     needs: release

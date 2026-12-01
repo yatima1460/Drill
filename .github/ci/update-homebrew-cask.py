@@ -17,7 +17,6 @@ REPOSITORY = "yatima1460/Drill"
 CASK_PATH = "Casks/drill.rb"
 DMG_NAME = "Drill-macos-arm64.dmg"
 DOWNLOAD_ROOT = f"https://github.com/{REPOSITORY}/releases/download"
-SIGNING_NOTE = f"Signed {DMG_NAME} SHA-256:"
 RELEASE_ID = r"[1-9][0-9]*-[1-9][0-9]*"
 APP_VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
 SHA256 = r"[0-9a-f]{64}"
@@ -64,29 +63,17 @@ def github_api(path, payload=None):
         return json.load(response)
 
 
-def release_digest(body):
-    lines = body.splitlines() if isinstance(body, str) else []
-    notes = [line for line in lines if line.startswith(SIGNING_NOTE)]
-    if len(notes) == 1 and notes[0] == lines[0]:
-        match = re.fullmatch(rf"{re.escape(SIGNING_NOTE)} ({SHA256})", notes[0])
-        if match:
-            return match[1]
-    raise ValueError("the release lacks a single signing digest at the start of its notes")
-
-
-def verified_dmg(release, tag, signed_digest):
+def verify_dmg(release, tag, signed_digest):
     download_url = f"{DOWNLOAD_ROOT}/{tag}/{DMG_NAME}"
     assets = [asset for asset in release["assets"] if asset["name"] == DMG_NAME]
     if (len(assets) != 1 or assets[0]["state"] != "uploaded"
             or assets[0]["browser_download_url"] != download_url):
         raise ValueError(f"{tag} must have exactly one uploaded {DMG_NAME} at {download_url}")
-    expected = signed_digest if signed_digest is not None else release_digest(release["body"])
-    if assets[0]["digest"] != f"sha256:{expected}":
+    if assets[0]["digest"] != f"sha256:{signed_digest}":
         raise ValueError(f"{tag}'s GitHub asset digest differs from the signed DMG digest")
     with urlopen(download_url, timeout=30) as response:
-        if hashlib.file_digest(response, "sha256").hexdigest() != expected:
+        if hashlib.file_digest(response, "sha256").hexdigest() != signed_digest:
             raise ValueError(f"{tag}'s downloaded DMG differs from the signed DMG digest")
-    return expected
 
 
 def file_contents(response):
@@ -119,7 +106,8 @@ def reconcile(args):
     release_id = re.fullmatch(rf"rust-release-({RELEASE_ID})", args.tag)
     if release_id is None or re.fullmatch(r"[0-9a-f]{40}", args.commit) is None:
         raise ValueError("expected a production release tag and full commit SHA")
-    if args.signed_sha256 is not None and re.fullmatch(SHA256, args.signed_sha256) is None:
+    digest = args.signed_sha256
+    if re.fullmatch(SHA256, digest) is None:
         raise ValueError("expected the SHA-256 output of the signing job")
 
     release = github_api("releases/latest")
@@ -139,7 +127,7 @@ def reconcile(args):
             or tag_ref["type"] != "commit" or tag_ref["sha"] != args.commit):
         raise ValueError(f"{args.tag} does not target the expected release commit {args.commit}")
 
-    digest = verified_dmg(release, args.tag, args.signed_sha256)
+    verify_dmg(release, args.tag, digest)
     manifest = file_contents(github_api(f"contents/Cargo.toml?ref={args.commit}"))
     app_version = tomllib.loads(manifest)["package"]["version"]
     if not isinstance(app_version, str) or re.fullmatch(APP_VERSION, app_version) is None:
@@ -168,9 +156,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True, help="published production release tag")
     parser.add_argument("--commit", required=True, help="full commit SHA of the production release")
-    signing = parser.add_mutually_exclusive_group(required=True)
-    signing.add_argument("--signed-sha256", help="SHA-256 supplied by the production signing job")
-    signing.add_argument("--recover-published", action="store_true", help="use the digest in the published release notes")
+    parser.add_argument("--signed-sha256", required=True, help="SHA-256 supplied by the production signing job")
     parser.add_argument("--dry-run", action="store_true", help="verify the release and report any proposed cask update")
     args = parser.parse_args()
     if not args.dry_run and not os.environ.get("GH_TOKEN"):
