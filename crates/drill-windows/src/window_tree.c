@@ -4,7 +4,7 @@ struct DrillTreeSlot {
     HTREEITEM item, last_child;
     size_t rank, last_existing_rank;
     uint64_t row;
-    bool sort_children;
+    bool sort_children, default_opened;
 };
 
 static DrillTreeSlot *tree_slot(const DrillWindow *ui, HTREEITEM item) {
@@ -35,10 +35,28 @@ static bool tree_item_displayable(const DrillWindow *ui, HTREEITEM item) {
     return true;
 }
 
+static bool tree_descends_from(const DrillWindow *ui, HTREEITEM item, HTREEITEM ancestor) {
+    for (HTREEITEM parent = TreeView_GetParent(ui->tree, item); parent;
+         parent = TreeView_GetParent(ui->tree, parent)) {
+        if (parent == ancestor) return true;
+    }
+    return false;
+}
+
 static void remember_hidden_tree_selection(DrillWindow *ui, DrillTreeSlot *caret) {
     HTREEITEM selected = tree_row_item(ui, ui->selected_id);
-    ui->tree_hidden_id = caret && !caret->row && selected && !tree_item_displayable(ui, selected) ?
+    bool keep = ui->tree_hidden_id && ui->tree_hidden_id == ui->selected_id;
+    ui->tree_hidden_id = (keep || (caret && !caret->row)) && selected && !tree_item_displayable(ui, selected) ?
                          ui->selected_id : 0;
+}
+
+static void prepare_tree_collapse(DrillWindow *ui, HTREEITEM item) {
+    if (ui->syncing || ui->view != MENU_TREE) return;
+    HTREEITEM selected = tree_row_item(ui, ui->selected_id);
+    if (selected && tree_descends_from(ui, selected, item)) {
+        ui->tree_collapsing = item;
+        ui->tree_hidden_id = ui->selected_id;
+    }
 }
 
 static void show_tree_row(DrillWindow *ui, uint64_t row) {
@@ -48,8 +66,9 @@ static void show_tree_row(DrillWindow *ui, uint64_t row) {
     if (item) TreeView_EnsureVisible(ui->tree, item);
 }
 
-static void tree_disclosure_changed(DrillWindow *ui) {
+static void tree_disclosure_changed(DrillWindow *ui, HTREEITEM item) {
     if (ui->syncing || ui->view != MENU_TREE) return;
+    if (item == ui->tree_collapsing) ui->tree_collapsing = NULL;
     HTREEITEM selected = tree_row_item(ui, ui->selected_id);
     if (!selected) return;
     if (!tree_item_displayable(ui, selected)) {
@@ -103,6 +122,7 @@ static void reset_tree(DrillWindow *ui) {
     ui->tree_base = 0;
     ui->tree_first_row = 0;
     ui->tree_hidden_id = 0;
+    ui->tree_collapsing = NULL;
     ui->tree_revision = 0;
     ui->tree_order_revision = 0;
     ui->syncing = syncing;
@@ -158,6 +178,12 @@ static bool set_tree_item(DrillWindow *ui, const DrillTreeNode *node, DrillTreeS
         insert.hInsertAfter = parent->last_child ? parent->last_child : TVI_FIRST;
         slot->item = TreeView_InsertItem(ui->tree, &insert);
         ok = slot->item != NULL;
+        if (ok && parent->item && !parent->default_opened) {
+            // Expand a new branch once. Future batches leave the user's
+            // disclosure state alone, including collapsed ancestors.
+            parent->default_opened = true;
+            TreeView_Expand(ui->tree, parent->item, TVE_EXPAND);
+        }
     }
     free(name);
     return ok;
@@ -216,21 +242,6 @@ static bool populate_tree(DrillWindow *ui, size_t count, size_t rows, bool reord
     return true;
 }
 
-static void expand_initial_tree(DrillWindow *ui) {
-    for (HTREEITEM root = TreeView_GetRoot(ui->tree); root; root = TreeView_GetNextSibling(ui->tree, root)) {
-        // Open the initial path leading to the first group so the user can see
-        // results even when the search root is several directories deep.
-        HTREEITEM item = root;
-        while (item) {
-            HTREEITEM child = TreeView_GetChild(ui->tree, item);
-            if (!child) break;
-            TreeView_Expand(ui->tree, item, TVE_EXPAND);
-            DrillTreeSlot *slot = tree_slot(ui, child);
-            item = slot && !slot->row && !TreeView_GetNextSibling(ui->tree, child) ? child : NULL;
-        }
-    }
-}
-
 static void sync_tree(DrillWindow *ui, int rows) {
     uint64_t revision = drill_tree_revision(ui->model);
     if (ui->tree_revision == revision) return;
@@ -257,7 +268,6 @@ static void sync_tree(DrillWindow *ui, int rows) {
         ui->tree_row_count = (size_t)rows;
         ui->tree_revision = revision;
         ui->tree_order_revision = order;
-        if (initial) expand_initial_tree(ui);
     } else {
         reset_tree(ui);
     }
@@ -301,6 +311,10 @@ static LRESULT tree_notify(DrillWindow *ui, NMHDR *note) {
         if (!ui->syncing) {
             HTREEITEM item = ((NMTREEVIEWW *)note)->itemNew.hItem;
             DrillTreeSlot *slot = tree_slot(ui, item);
+            HTREEITEM selected = tree_row_item(ui, ui->tree_hidden_id);
+            if (item && selected && (item == ui->tree_collapsing ||
+                (!(TreeView_GetItemState(ui->tree, item, TVIS_EXPANDED) & TVIS_EXPANDED) &&
+                 tree_descends_from(ui, selected, item)))) break;
             if (slot && !slot->row) {
                 // A synthetic caret controls disclosure. The last result stays
                 // selected in the model for another view, with no file actions here.
@@ -311,8 +325,13 @@ static LRESULT tree_notify(DrillWindow *ui, NMHDR *note) {
             }
         }
         break;
+    case TVN_ITEMEXPANDINGW: {
+        const NMTREEVIEWW *expanding = (const NMTREEVIEWW *)note;
+        if (expanding->action & TVE_COLLAPSE) prepare_tree_collapse(ui, expanding->itemNew.hItem);
+        break;
+    }
     case TVN_ITEMEXPANDEDW:
-        tree_disclosure_changed(ui);
+        tree_disclosure_changed(ui, ((const NMTREEVIEWW *)note)->itemNew.hItem);
         break;
     case TVN_GETDISPINFOW: {
         TVITEMW *item = &((NMTVDISPINFOW *)note)->item;

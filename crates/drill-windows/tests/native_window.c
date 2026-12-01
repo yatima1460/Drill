@@ -25,6 +25,7 @@ static const WCHAR *const files[] = {
     L"win-native-a-\U0001F9EA.txt", L"win-native-z.txt", L"win-native-m.exe", L"opened.marker", L"green test icon.exe"
 };
 static WCHAR paths[ARRAYSIZE(files)][MAX_PATH];
+static WCHAR tree_folders[2][MAX_PATH], tree_files[2][MAX_PATH];
 
 static void fail(const char *message) {
     fprintf(stderr, "Native window test failed during %s: %s (Win32 error %lu)\n", stage, message, GetLastError());
@@ -81,6 +82,10 @@ static void clean_up(void) {
     }
     for (unsigned i = 0; i < ARRAYSIZE(files); ++i) {
         if (*paths[i]) DeleteFileW(paths[i]);
+    }
+    for (unsigned i = 0; i < ARRAYSIZE(tree_folders); ++i) {
+        if (*tree_files[i]) DeleteFileW(tree_files[i]);
+        if (*tree_folders[i]) RemoveDirectoryW(tree_folders[i]);
     }
     if (*root) RemoveDirectoryW(root);
 }
@@ -569,6 +574,82 @@ static void test_result_views(void) {
     results(3);
 }
 
+static LRESULT wait_tree_caret(HWND tree, LRESULT previous) {
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    do {
+        LRESULT caret = message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0);
+        if (caret && caret != previous) return caret;
+    } while (retry(deadline));
+    fail("expected another visible tree result");
+    return 0;
+}
+
+static void test_tree_disclosure(void) {
+    stage = "opening fresh branches and preserving a selected child under a matching folder";
+    for (unsigned i = 0; i < ARRAYSIZE(tree_folders); ++i) {
+        int n = swprintf(tree_folders[i], MAX_PATH, L"%ls\\Tree Branch %lc", root, (WCHAR)(L'A' + i));
+        REQUIRE(n > 0 && n < MAX_PATH && CreateDirectoryW(tree_folders[i], NULL));
+        n = swprintf(tree_files[i], MAX_PATH, L"%ls\\view-probe-leaf-%lc.txt",
+                     tree_folders[i], (WCHAR)(L'a' + i));
+        REQUIRE(n > 0 && n < MAX_PATH);
+        create_file(tree_files[i]);
+    }
+
+    HWND tree = control(window, 107, WC_TREEVIEWW);
+    click(edit);
+    key('A', true);
+    type_text(L"view-probe-leaf");
+    results(2);
+    select_view(3);
+    wait_for_focus(edit);
+    REQUIRE(!message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0));
+    key(VK_DOWN, false);
+    LRESULT first = wait_tree_caret(tree, 0);
+    key(VK_DOWN, false);
+    LRESULT second = wait_tree_caret(tree, first);
+    LRESULT first_parent = message(tree, TVM_GETNEXTITEM, TVGN_PARENT, first);
+    LRESULT second_parent = message(tree, TVM_GETNEXTITEM, TVGN_PARENT, second);
+    REQUIRE(first_parent && second_parent && first_parent != second_parent);
+    REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)first_parent, TVIS_EXPANDED) & TVIS_EXPANDED);
+    REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)second_parent, TVIS_EXPANDED) & TVIS_EXPANDED);
+
+    key('A', true);
+    type_text(L"regex:^(Tree Branch A|view-probe-leaf-a\\.txt)$");
+    results(2);
+    key(VK_DOWN, false);
+    LRESULT folder = wait_tree_caret(tree, 0);
+    key(VK_DOWN, false);
+    LRESULT child = wait_tree_caret(tree, folder);
+    REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_PARENT, child) == folder);
+    REQUIRE(message(tree, TVM_EXPAND, TVE_COLLAPSE, folder));
+    REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == folder);
+
+    select_view(0);
+    wait_for_focus(edit);
+    key(VK_TAB, false);
+    wait_for_focus(combo);
+    key(VK_TAB, false);
+    wait_for_focus(list);
+    copy_and_expect(tree_files[0]);
+    select_view(3);
+    wait_for_focus(tree);
+    REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == folder);
+    REQUIRE(!(message(tree, TVM_GETITEMSTATE, (WPARAM)folder, TVIS_EXPANDED) & TVIS_EXPANDED));
+    REQUIRE(message(tree, TVM_EXPAND, TVE_EXPAND, folder));
+    REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == child);
+    copy_and_expect(tree_files[0]);
+
+    for (unsigned i = 0; i < ARRAYSIZE(tree_folders); ++i) {
+        REQUIRE(DeleteFileW(tree_files[i]) && RemoveDirectoryW(tree_folders[i]));
+        tree_files[i][0] = tree_folders[i][0] = 0;
+    }
+    select_view(0);
+    click(edit);
+    key('A', true);
+    type_text(L"win-native");
+    results(3);
+}
+
 // Each copy of the fixture app appends one byte. Concurrent activations must be
 // visible independently, including ones which start after a shortcut returns.
 static DWORD launches(void) {
@@ -1010,6 +1091,7 @@ int wmain(int argc, WCHAR **argv) {
     stage = "typing and sorting";
     search_and_sort();
     test_result_views();
+    test_tree_disclosure();
     filter_and_launch();
     if (use_msaa) {
         stage = "keeping installed Notepad outside explicit-root Files search";

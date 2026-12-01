@@ -25,7 +25,7 @@ typedef struct {
     DrillTextRenderer *text;
     DrillHighlightQuery *highlight;
     DrillTreeSlot *tree_slots;
-    HTREEITEM *tree_rows;
+    HTREEITEM *tree_rows, tree_collapsing;
     size_t tree_capacity, tree_node_count, tree_row_capacity, tree_row_count;
     uint64_t tree_base, tree_first_row, tree_revision, tree_order_revision;
     HBRUSH background, field;
@@ -389,9 +389,13 @@ static LRESULT CALLBACK control_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, 
     }
     if (hwnd == ui->tree) {
         if (msg == TVM_EXPAND) {
+            HTREEITEM item = (HTREEITEM)lp;
+            bool expanded = (TreeView_GetItemState(hwnd, item, TVIS_EXPANDED) & TVIS_EXPANDED) != 0;
+            if ((wp & TVE_TOGGLE) == TVE_COLLAPSE || ((wp & TVE_TOGGLE) == TVE_TOGGLE && expanded))
+                prepare_tree_collapse(ui, item);
             // Repeated programmatic expansions can omit TVN_ITEMEXPANDED.
             LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
-            if (result) tree_disclosure_changed(ui);
+            tree_disclosure_changed(ui, item);
             return result;
         }
         if (msg == WM_LBUTTONDOWN) {
