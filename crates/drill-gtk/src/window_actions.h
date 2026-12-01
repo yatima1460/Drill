@@ -16,7 +16,7 @@ gboolean drill_gtk_actions_highlight_matches(const DrillGtkActions *actions);
 gboolean drill_gtk_actions_monospaced_metadata(const DrillGtkActions *actions);
 void drill_gtk_actions_free(DrillGtkActions *actions);
 GtkWidget *drill_gtk_actions_menubar(DrillGtkActions *actions);
-void drill_gtk_actions_update(DrillGtkActions *actions, const DrillState *state);
+void drill_gtk_actions_update(DrillGtkActions *actions, const DrillState *state, bool selection_hidden);
 void drill_gtk_actions_select(DrillGtkActions *actions, uint64_t id);
 void drill_gtk_actions_open(DrillGtkActions *actions, const DrillRow *row);
 void drill_gtk_actions_popup(DrillGtkActions *actions, const DrillRow *row, GdkEvent *event);

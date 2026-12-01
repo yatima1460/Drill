@@ -186,12 +186,19 @@ def check_views(window, root, first, second):
     wait("selected result in tree", tree_selected, [first])
     names = visible_tree_names()
     assert names.index(root.name) < names.index(second) < names.index(first), names
+    # GTK's native disclosure action leaves the selected descendant in place
+    # until the branch collapses, unlike clicking the parent label first.
     parent = window.cell(names.index(root.name), tree)
-    api.click(parent, count=2)
+    assert api.call(parent, "Action", "DoAction", "i", 0)
     wait("disclosed tree node can collapse", lambda: first in visible_tree_names(), False)
-    xdotool("key", "Return")
-    wait("closed tree node can expand", lambda: first in visible_tree_names(), True)
-    api.click(window.cell(visible_tree_names().index(first), tree))
+
+    window.set_view("Table")
+    wait("table restores the hidden tree selection", window.selected, [1])
+    window.set_view("Tree")
+    wait("view round trip leaves the branch collapsed", lambda: first in visible_tree_names(), False)
+    parent = window.cell(visible_tree_names().index(root.name), tree)
+    assert api.call(parent, "Action", "DoAction", "i", 0)
+    wait("reopened tree restores the selected file", tree_selected, [first])
 
     window.set_view("Table")
     wait("table restores all columns", lambda: api.prop(window.table, "Table", "NColumns"), 4)

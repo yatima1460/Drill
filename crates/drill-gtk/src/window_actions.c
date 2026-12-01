@@ -501,8 +501,9 @@ void drill_gtk_actions_select(DrillGtkActions *actions, uint64_t id) {
     gtk_widget_set_sensitive(actions->open, id != 0);
 }
 
-void drill_gtk_actions_update(DrillGtkActions *actions, const DrillState *state) {
-    uint64_t id = state->selected_index < 0 ? 0 : drill_row_id(actions->model, (size_t)state->selected_index);
+void drill_gtk_actions_update(DrillGtkActions *actions, const DrillState *state, bool selection_hidden) {
+    uint64_t id = selection_hidden || state->selected_index < 0
+        ? 0 : drill_row_id(actions->model, (size_t)state->selected_index);
     /* Consume the borrowed snapshot before calling GTK callbacks. */
     gboolean stop = state->can_stop, resume = state->can_continue;
     drill_gtk_actions_select(actions, id);

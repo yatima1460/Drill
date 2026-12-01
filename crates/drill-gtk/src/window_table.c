@@ -40,7 +40,8 @@ struct DrillGtkTable {
     DrillHighlightQuery *query;
     DrillGtkViewMode mode;
     int count, sort_column, grid_first, grid_last;
-    bool ascending, applying, apps, expanding_tree;
+    bool ascending, applying, apps, expanding_tree, collapsing_tree;
+    uint64_t hidden_tree_selection;
     uint64_t first_press, tree_revision, tree_order_revision, grid_revision;
     GdkRGBA alternate;
 };
@@ -51,6 +52,10 @@ GtkWidget *drill_gtk_table_view(DrillGtkTable *table) {
     case DRILL_GTK_TREE: return GTK_WIDGET(table->tree);
     default: return GTK_WIDGET(table->flat);
     }
+}
+
+bool drill_gtk_table_hides_selection(const DrillGtkTable *table) {
+    return table->mode == DRILL_GTK_TREE && table->hidden_tree_selection != 0;
 }
 
 static uint64_t iter_id(DrillGtkTable *table, GtkTreeModel *model, GtkTreeIter *iter) {
@@ -175,9 +180,9 @@ static void activate_path(DrillGtkTable *table, GtkTreePath *path, bool pointer)
         return;
     uint64_t id = path_id(table, path, false);
     DrillRow row;
-    if (id && drill_row(table->model, id, &row)) {
+    if (!drill_gtk_table_hides_selection(table) && id && drill_row(table->model, id, &row)) {
         drill_gtk_actions_open(table->actions, &row);
-    } else if (!id && table->mode == DRILL_GTK_TREE && path) {
+    } else if (table->mode == DRILL_GTK_TREE && path) {
         if (gtk_tree_view_row_expanded(table->tree, path))
             gtk_tree_view_collapse_row(table->tree, path);
         else
@@ -190,13 +195,19 @@ void drill_gtk_table_open_selected(DrillGtkTable *table) {
     activate_path(table, path, false);
 }
 
-static void changed_selection(GtkWidget *view, DrillGtkTable *table) {
-    if (table->applying || view != drill_gtk_table_view(table) || gtk_widget_in_destruction(view))
-        return;
-    g_autoptr(GtkTreePath) path = selected_path(table);
-    uint64_t id = path_id(table, path, false);
+static void publish_selection(DrillGtkTable *table, uint64_t id) {
+    if (table->mode == DRILL_GTK_TREE)
+        table->hidden_tree_selection = 0;
     drill_select(table->model, id);
     drill_gtk_actions_select(table->actions, id);
+}
+
+static void changed_selection(GtkWidget *view, DrillGtkTable *table) {
+    if (table->applying || table->collapsing_tree || view != drill_gtk_table_view(table) ||
+        gtk_widget_in_destruction(view))
+        return;
+    g_autoptr(GtkTreePath) path = selected_path(table);
+    publish_selection(table, path_id(table, path, false));
 }
 
 static void tree_selection_changed(GtkTreeSelection *selection, DrillGtkTable *table) {
@@ -223,6 +234,14 @@ static void capture_press(GtkGestureMultiPress *gesture, int count,
         gtk_tree_view_convert_widget_to_bin_window_coords(GTK_TREE_VIEW(view), (int)x, (int)y, &bin_x, &bin_y);
     g_autoptr(GtkTreePath) path = hit_path(view, bin_x, bin_y);
     table->first_press = path_id(table, path, true);
+    if (drill_gtk_table_hides_selection(table) && path) {
+        uint64_t id = path_id(table, path, false);
+        GdkRectangle area;
+        gtk_tree_view_get_cell_area(table->tree, path, gtk_tree_view_get_column(table->tree, 0), &area);
+        // The text and icon rectangle excludes the disclosure control.
+        if (id && bin_x >= area.x && bin_x < area.x + area.width)
+            publish_selection(table, id);
+    }
 }
 
 static void item_activated(GtkWidget *view, GtkTreePath *path, DrillGtkTable *table) {
@@ -251,6 +270,8 @@ static gboolean button_press(GtkWidget *view, GdkEventButton *event, DrillGtkTab
         return FALSE;
     gtk_widget_grab_focus(view);
     select_path(table, path);
+    if (drill_gtk_table_hides_selection(table))
+        publish_selection(table, id);
     DrillRow row;
     if (drill_row(table->model, id, &row))
         drill_gtk_actions_popup(table->actions, &row, (GdkEvent *)event);
@@ -258,6 +279,8 @@ static gboolean button_press(GtkWidget *view, GdkEventButton *event, DrillGtkTab
 }
 
 static gboolean keyboard_popup(GtkWidget *view G_GNUC_UNUSED, DrillGtkTable *table) {
+    if (drill_gtk_table_hides_selection(table))
+        return FALSE;
     g_autoptr(GtkTreePath) path = selected_path(table);
     DrillRow row;
     uint64_t id = path_id(table, path, false);
@@ -466,11 +489,49 @@ static bool expand_tree_node(DrillGtkTable *table, TreeEntry *entry) {
     return gtk_tree_view_expand_row(table->tree, path, FALSE);
 }
 
+static gboolean tree_test_collapse(GtkTreeView *view G_GNUC_UNUSED, GtkTreeIter *iter G_GNUC_UNUSED,
+                                   GtkTreePath *path, DrillGtkTable *table) {
+    // GTK may select the collapsing parent before it emits row-collapsed.
+    // Keep the result ID while its native caret represents disclosure only.
+    table->collapsing_tree = true;
+    if (!table->hidden_tree_selection) {
+        g_autoptr(GtkTreePath) selected = selected_path(table);
+        if (selected && gtk_tree_path_is_ancestor(path, selected))
+            table->hidden_tree_selection = path_id(table, selected, false);
+    }
+    return FALSE;
+}
+
 static void tree_row_collapsed(GtkTreeView *view G_GNUC_UNUSED, GtkTreeIter *iter,
                                GtkTreePath *path G_GNUC_UNUSED, DrillGtkTable *table) {
     TreeEntry *entry = tree_entry(table, iter);
     if (entry)
         entry->collapsed = true;
+    table->collapsing_tree = false;
+    if (drill_gtk_table_hides_selection(table))
+        drill_gtk_actions_select(table->actions, 0);
+}
+
+static void restore_disclosed_selection(DrillGtkTable *table) {
+    if (!drill_gtk_table_hides_selection(table))
+        return;
+    TreeEntry *entry = g_hash_table_lookup(table->result_nodes, &table->hidden_tree_selection);
+    if (!entry)
+        return;
+
+    g_autoptr(GtkTreePath) path = gtk_tree_model_get_path(GTK_TREE_MODEL(table->hierarchy), &entry->iter);
+    g_autoptr(GtkTreePath) parent = gtk_tree_path_copy(path);
+    while (gtk_tree_path_up(parent) && gtk_tree_path_get_depth(parent) > 0) {
+        if (!gtk_tree_view_row_expanded(table->tree, parent))
+            return;
+    }
+    uint64_t id = table->hidden_tree_selection;
+    table->hidden_tree_selection = 0;
+    bool applying = table->applying;
+    table->applying = true;
+    select_path(table, path);
+    table->applying = applying;
+    drill_gtk_actions_select(table->actions, id);
 }
 
 static void tree_row_expanded(GtkTreeView *view G_GNUC_UNUSED, GtkTreeIter *iter,
@@ -501,6 +562,7 @@ static void tree_row_expanded(GtkTreeView *view G_GNUC_UNUSED, GtkTreeIter *iter
         } while (gtk_tree_model_iter_next(model, &child));
     }
     table->expanding_tree = false;
+    restore_disclosed_selection(table);
 }
 
 static void connect_input(DrillGtkTable *table, GtkWidget *view, const char *name) {
@@ -576,6 +638,7 @@ DrillGtkTable *drill_gtk_table_new(GtkTreeView *view, GtkWidget *entry,
     connect_input(table, GTK_WIDGET(view), "Search results");
     connect_input(table, GTK_WIDGET(table->grid), "Search results grid");
     connect_input(table, GTK_WIDGET(table->tree), "Search results tree");
+    g_signal_connect(table->tree, "test-collapse-row", G_CALLBACK(tree_test_collapse), table);
     g_signal_connect(table->tree, "row-expanded", G_CALLBACK(tree_row_expanded), table);
     g_signal_connect(table->tree, "row-collapsed", G_CALLBACK(tree_row_collapsed), table);
     g_signal_connect(view, "style-updated", G_CALLBACK(style_updated), table);
@@ -607,6 +670,7 @@ void drill_gtk_table_query(DrillGtkTable *table, const char *query, bool apps) {
     g_hash_table_remove_all(table->nodes);
     table->tree_revision = table->tree_order_revision = UINT64_MAX;
     table->tree_nodes = table->tree_rows = 0;
+    table->hidden_tree_selection = 0;
     table->roots = (TreeSiblings){0};
     table->grid_last = -1;
     table->first_press = 0;
@@ -727,6 +791,11 @@ static void update_positions(DrillGtkTable *table, int count) {
 static void update_selection(DrillGtkTable *table, int position) {
     g_autoptr(GtkTreePath) current = selected_path(table);
     uint64_t selected = position < 0 ? 0 : drill_row_id(table->model, position);
+    if (table->mode == DRILL_GTK_TREE) {
+        if (selected && selected == table->hidden_tree_selection)
+            return;
+        table->hidden_tree_selection = 0;
+    }
     if (path_id(table, current, false) == selected)
         return;
     g_autoptr(GtkTreePath) path = NULL;
@@ -807,9 +876,9 @@ void drill_gtk_table_set_mode(DrillGtkTable *table, DrillGtkViewMode mode) {
     GtkWidget *view = drill_gtk_table_view(table);
     drill_gtk_actions_set_view(table->actions, view);
     gtk_stack_set_visible_child(GTK_STACK(table->stack), gtk_widget_get_parent(view));
-    table->applying = false;
     if (focused && view != previous)
         gtk_widget_grab_focus(view);
+    table->applying = false;
 }
 
 void drill_gtk_table_display_changed(DrillGtkTable *table) {

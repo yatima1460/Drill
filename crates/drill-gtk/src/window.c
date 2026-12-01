@@ -35,7 +35,7 @@ static bool refresh_window(SearchWindow *window) {
         drill_gtk_table_update(window->table, &state);
     }
     // The desktop appearance portal can publish a change while the search is idle.
-    drill_gtk_actions_update(window->actions, &state);
+    drill_gtk_actions_update(window->actions, &state, drill_gtk_table_hides_selection(window->table));
     if (window->icon_revision != state.icon_revision) {
         window->icon_revision = state.icon_revision;
         gtk_widget_queue_draw(drill_gtk_table_view(window->table));
