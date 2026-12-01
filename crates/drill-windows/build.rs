@@ -172,6 +172,7 @@ fn main() {
     let mut units = Vec::new();
     for (enabled, unit) in [
         (desktop, "native"),
+        (desktop, "mcp_preference"),
         (desktop, "accessibility_guids"),
         (desktop, "window_text"),
         (clipboard, "clipboard"),
@@ -227,6 +228,8 @@ fn main() {
             "src/window_icon_path.h",
             "src/window_panels.c",
             "src/window_search_settings.c",
+            "src/window_ai_settings.c",
+            "src/mcp_preference.h",
             "src/window.c",
             "src/window_table.c",
             "src/window_tree.c",

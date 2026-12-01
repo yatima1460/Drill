@@ -13,7 +13,7 @@ HWND drill_panel_show(HWND owner, HWND previous, bool settings,
 void drill_panel_apply(HWND panel, bool dark);
 
 struct DrillWinActions {
-    HWND owner, settings, help, search_settings;
+    HWND owner, settings, help, search_settings, ai_settings;
     DrillModel *model;
     DrillWinIcons *icons;
     DWORD prefs[WIN_PREF_COUNT];
@@ -32,6 +32,11 @@ void drill_win_show_search_settings(DrillWinActions *actions) {
                                                           actions->paging.enabled, actions->paging.size,
                                                           actions->dark);
     if (!actions->search_settings) win_action_error(actions->owner, E_FAIL, L"Could not open the window");
+}
+
+void drill_win_show_ai_settings(DrillWinActions *actions) {
+    actions->ai_settings = drill_ai_settings_show(actions->owner, actions->ai_settings, actions->dark);
+    if (!actions->ai_settings) win_action_error(actions->owner, E_FAIL, L"Could not open the window");
 }
 
 static void win_apply_paging(DrillWinActions *actions) {
@@ -75,6 +80,7 @@ void drill_win_actions_destroy(DrillWinActions *actions) {
     if (actions->settings) DestroyWindow(actions->settings);
     if (actions->help) DestroyWindow(actions->help);
     if (actions->search_settings) DestroyWindow(actions->search_settings);
+    if (actions->ai_settings) DestroyWindow(actions->ai_settings);
     if (actions->icons) drill_win_icons_destroy(actions->icons);
     free(actions);
 }
@@ -91,6 +97,7 @@ void drill_win_refresh_theme(DrillWinActions *actions) {
     drill_panel_apply(actions->settings, dark);
     drill_panel_apply(actions->help, dark);
     drill_panel_apply(actions->search_settings, dark);
+    drill_panel_apply(actions->ai_settings, dark);
 }
 
 void drill_win_set_preference(DrillWinActions *actions, unsigned key, unsigned value) {
@@ -109,12 +116,14 @@ void drill_win_panel_closed(DrillWinActions *actions, HWND panel) {
     if (actions->help == panel) actions->help = NULL;
     if (actions->settings == panel) actions->settings = NULL;
     if (actions->search_settings == panel) actions->search_settings = NULL;
+    if (actions->ai_settings == panel) actions->ai_settings = NULL;
 }
 
 bool drill_win_dialog_message(DrillWinActions *actions, MSG *message) {
     if (!actions) return false;
     HWND root = GetAncestor(message->hwnd, GA_ROOT);
-    return root && (root == actions->settings || root == actions->help || root == actions->search_settings) &&
+    return root && (root == actions->settings || root == actions->help ||
+                    root == actions->search_settings || root == actions->ai_settings) &&
            IsDialogMessageW(root, message);
 }
 

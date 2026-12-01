@@ -986,6 +986,70 @@ static void clear_paging_preferences(void) {
     }
 }
 
+static const WCHAR ai_pref_key[] = L"Software\\Drill\\AI";
+static const WCHAR mcp_enabled_name[] = L"McpEnabled";
+
+static HWND open_ai_settings(void) {
+    activate_main();
+    message(window, WM_COMMAND, FIRST_DRILL_COMMAND + MENU_AI_SETTINGS, 0);
+    HWND panel = find_window(L"#32770", L"AI");
+    REQUIRE(GetWindow(panel, GW_OWNER) == window);
+    return panel;
+}
+
+static void wait_for_mcp_preference(DWORD expected) {
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    for (;;) {
+        DWORD value, bytes = sizeof(value);
+        if (RegGetValueW(HKEY_CURRENT_USER, ai_pref_key, mcp_enabled_name, RRF_RT_REG_DWORD,
+                         NULL, &value, &bytes) == ERROR_SUCCESS && bytes == sizeof(value) && value == expected) return;
+        REQUIRE(retry(deadline));
+    }
+}
+
+static void ai_settings(const WCHAR *executable) {
+    preserve_value(ai_pref_key, mcp_enabled_name);
+    LSTATUS result = RegDeleteKeyValueW(HKEY_CURRENT_USER, ai_pref_key, mcp_enabled_name);
+    REQUIRE(result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND);
+
+    HWND panel = open_ai_settings();
+    HWND checkbox = control(panel, 6130, L"Button");
+    expect_text(checkbox, L"Enable MCP server");
+    REQUIRE(message(checkbox, BM_GETCHECK, 0, 0) == BST_UNCHECKED);
+    close_panel(panel);
+
+    const DWORD wrong = 1;
+    REQUIRE(RegSetKeyValueW(HKEY_CURRENT_USER, ai_pref_key, mcp_enabled_name,
+                            REG_BINARY, &wrong, sizeof(wrong)) == ERROR_SUCCESS);
+    panel = open_ai_settings();
+    REQUIRE(message(control(panel, 6130, L"Button"), BM_GETCHECK, 0, 0) == BST_UNCHECKED);
+    close_panel(panel);
+
+    const DWORD unsupported = 2;
+    REQUIRE(RegSetKeyValueW(HKEY_CURRENT_USER, ai_pref_key, mcp_enabled_name,
+                            REG_DWORD, &unsupported, sizeof(unsupported)) == ERROR_SUCCESS);
+    panel = open_ai_settings();
+    checkbox = control(panel, 6130, L"Button");
+    REQUIRE(message(checkbox, BM_GETCHECK, 0, 0) == BST_UNCHECKED);
+    activate_panel_button(checkbox);
+    wait_for_mcp_preference(1);
+    close_panel(panel);
+    message(window, WM_CLOSE, 0, 0);
+    wait_for_exit();
+
+    launch(executable, root, false);
+    bind_window();
+    panel = open_ai_settings();
+    checkbox = control(panel, 6130, L"Button");
+    REQUIRE(message(checkbox, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    activate_panel_button(checkbox);
+    wait_for_mcp_preference(0);
+    close_panel(panel);
+    panel = open_ai_settings();
+    REQUIRE(message(control(panel, 6130, L"Button"), BM_GETCHECK, 0, 0) == BST_UNCHECKED);
+    close_panel(panel);
+}
+
 static HWND open_search_settings(void) {
     activate_main();
     // Accessibility clients invoke this same native menu command by ID.
@@ -1236,13 +1300,15 @@ int wmain(int argc, WCHAR **argv) {
     panels();
     stage = "paging settings and Continue";
     paging_settings(argv[1]);
+    stage = "persisting the MCP opt-in";
+    ai_settings(argv[1]);
     stage = "restoring window geometry";
     check_geometry(argv[1]);
     REQUIRE(launches() == 2);
     stage = "displaying macOS bundle icons";
     bundle_icons(argv[1]);
     if (use_msaa) CoUninitialize();
-    fputs("Native Windows search, selection, clipboard, sorting, result views, launch shortcuts, panels, paging, geometry and bundle icons passed.\n",
+    fputs("Native Windows search, selection, clipboard, sorting, result views, launch shortcuts, panels, paging, AI settings, geometry and bundle icons passed.\n",
           use_msaa ? stdout : stderr);
     return 0;
 }

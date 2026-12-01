@@ -512,6 +512,9 @@ static void window_menu_command(const void *context, uint8_t command) {
     case MENU_SEARCH_SETTINGS:
         drill_win_show_search_settings(ui->actions);
         break;
+    case MENU_AI_SETTINGS:
+        drill_win_show_ai_settings(ui->actions);
+        break;
     case MENU_INTERFACE: case MENU_SYNTAX:
         drill_win_show_panel(ui->actions, command == MENU_INTERFACE);
         break;

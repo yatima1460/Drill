@@ -20,6 +20,7 @@ DrillWinActions *drill_win_actions_create(HWND owner, DrillModel *model, HWND ta
 void drill_win_actions_destroy(DrillWinActions *actions);
 void drill_win_show_panel(DrillWinActions *actions, bool settings);
 void drill_win_show_search_settings(DrillWinActions *actions);
+void drill_win_show_ai_settings(DrillWinActions *actions);
 DWORD drill_win_set_paging(DrillWinActions *actions, unsigned key, DWORD value);
 void drill_win_open(DrillWinActions *actions, uint64_t id);
 void drill_win_copy_path(DrillWinActions *actions, uint64_t id);
