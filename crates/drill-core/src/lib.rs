@@ -1,13 +1,15 @@
 #![forbid(unsafe_code)]
 use std::collections::{BinaryHeap, HashSet};
 use std::fs;
-#[cfg(target_os = "macos")]
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::SystemTime;
+#[cfg(target_os = "macos")]
+mod macos_roots;
+#[cfg(target_os = "macos")]
+use macos_roots::MusicExclusion;
 mod mount;
 mod priority;
 use priority::Priority;
@@ -39,10 +41,28 @@ fn search_home() -> PathBuf {
 
 /// Discovers platform roots, checking cancellation between filesystem operations.
 pub fn default_roots_with_cancel(cancel: &AtomicBool) -> Vec<PathBuf> {
-    discover_roots(cancel, &search_home())
+    let home = search_home();
+    discover_roots(
+        cancel,
+        &home,
+        #[cfg(target_os = "macos")]
+        music_exclusion(&home, cancel),
+    )
 }
 
-fn discover_roots(cancel: &AtomicBool, home: &Path) -> Vec<PathBuf> {
+#[cfg(target_os = "macos")]
+fn music_exclusion(home: &Path, cancel: &AtomicBool) -> Option<MusicExclusion> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    MusicExclusion::for_home(home)
+}
+
+fn discover_roots(
+    cancel: &AtomicBool,
+    home: &Path,
+    #[cfg(target_os = "macos")] exclusion: Option<MusicExclusion>,
+) -> Vec<PathBuf> {
     let config = if cfg!(target_os = "windows") {
         include_str!("../../../src/assets/roots_windows.txt")
     } else if cfg!(target_os = "macos") {
@@ -50,6 +70,29 @@ fn discover_roots(cancel: &AtomicBool, home: &Path) -> Vec<PathBuf> {
     } else {
         include_str!("../../../src/assets/roots_linux.txt")
     };
+    discover_config_roots(
+        config,
+        cancel,
+        home,
+        #[cfg(target_os = "macos")]
+        exclusion,
+    )
+}
+
+fn discover_config_roots(
+    config: &str,
+    cancel: &AtomicBool,
+    home: &Path,
+    #[cfg(target_os = "macos")] exclusion: Option<MusicExclusion>,
+) -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let candidate_is_dir = |path: &Path| match exclusion {
+        Some(exclusion) => exclusion.resolve_directory(path, cancel).is_some(),
+        None => path.is_dir(),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let candidate_is_dir = Path::is_dir;
+
     let mut roots = Vec::new();
     for line in config
         .lines()
@@ -89,21 +132,35 @@ fn discover_roots(cancel: &AtomicBool, home: &Path) -> Vec<PathBuf> {
                         .unwrap_or_default()
                         .to_string_lossy()
                 };
-                if let Ok(entries) = fs::read_dir(parent) {
+                #[cfg(target_os = "macos")]
+                let resolved_parent = if let Some(exclusion) = exclusion {
+                    let Some(resolved) = exclusion.resolve_directory(parent, cancel) else {
+                        continue;
+                    };
+                    resolved
+                } else {
+                    parent.to_owned()
+                };
+                #[cfg(target_os = "macos")]
+                let entries = fs::read_dir(resolved_parent);
+                #[cfg(not(target_os = "macos"))]
+                let entries = fs::read_dir(parent);
+                if let Ok(entries) = entries {
                     roots.extend(
                         entries
                             .flatten()
                             .take_while(|_| !cancel.load(Ordering::Relaxed))
-                            .filter(|e| {
-                                e.file_name()
-                                    .to_string_lossy()
-                                    .starts_with(name_prefix.as_ref())
-                                    && e.path().is_dir()
-                            })
-                            .map(|e| e.path()),
+                            .filter_map(|entry| {
+                                let name = entry.file_name();
+                                if !name.to_string_lossy().starts_with(name_prefix.as_ref()) {
+                                    return None;
+                                }
+                                let candidate = parent.join(name);
+                                candidate_is_dir(&candidate).then_some(candidate)
+                            }),
                     );
                 }
-            } else if path.is_dir() {
+            } else if candidate_is_dir(&path) {
                 roots.push(path);
             }
         }
@@ -270,32 +327,12 @@ impl PreviewPaths {
     }
 }
 
-// The home directory has the same identity through macOS's Data-volume
-// firmlink and its ordinary path. Identify the parent without probing Music.
-#[cfg(target_os = "macos")]
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-struct DirectoryIdentity {
-    device: u64,
-    inode: u64,
-}
-
-#[cfg(target_os = "macos")]
-impl DirectoryIdentity {
-    fn read(path: &Path) -> Option<Self> {
-        let metadata = fs::metadata(path).ok()?;
-        Some(Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-        })
-    }
-}
-
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
 struct QueuedDir {
     rank: Priority,
     canonical: PathBuf,
     #[cfg(target_os = "macos")]
-    exclude_music_from: Option<DirectoryIdentity>,
+    exclude_music_from: Option<MusicExclusion>,
 }
 
 impl QueuedDir {
@@ -309,7 +346,7 @@ impl QueuedDir {
     }
 
     #[cfg(target_os = "macos")]
-    fn with_music_exclusion(self, exclude_music_from: Option<DirectoryIdentity>) -> Self {
+    fn with_music_exclusion(self, exclude_music_from: Option<MusicExclusion>) -> Self {
         Self {
             exclude_music_from,
             ..self
@@ -477,6 +514,10 @@ impl ScanContext<'_> {
         // symlink is retargeted. A shorter display path can still work if this path
         // exceeds the operating system's pathname limit.
         let entries = fs::read_dir(&queued.canonical).or_else(|error| {
+            #[cfg(target_os = "macos")]
+            if queued.exclude_music_from.is_some() {
+                return Err(error);
+            }
             if queued.canonical == dir || self.cancel.load(Ordering::Relaxed) {
                 Err(error)
             } else {
@@ -501,10 +542,9 @@ impl ScanContext<'_> {
             let Ok(item) = item else { continue };
             let file_name = item.file_name();
             #[cfg(target_os = "macos")]
-            if file_name.eq_ignore_ascii_case("Music")
-                && queued
-                    .exclude_music_from
-                    .is_some_and(|home| DirectoryIdentity::read(&queued.canonical) == Some(home))
+            if queued
+                .exclude_music_from
+                .is_some_and(|exclusion| exclusion.excludes(&queued.canonical, &file_name))
             {
                 continue;
             }
@@ -592,7 +632,7 @@ struct SearchConfig {
     worker_count: usize,
     is_external_mount: fn(&Path) -> bool,
     #[cfg(target_os = "macos")]
-    implicit_music_exclusion: Option<(usize, DirectoryIdentity)>,
+    implicit_music_exclusion: Option<(usize, MusicExclusion)>,
 }
 
 impl SearchConfig {
@@ -657,14 +697,19 @@ impl Search {
         filter: FileFilter,
     ) -> Self {
         let home = search_home();
-        let defaults = discover_roots(&startup_cancel, &home);
+        #[cfg(target_os = "macos")]
+        let exclusion = music_exclusion(&home, &startup_cancel);
+        let defaults = discover_roots(
+            &startup_cancel,
+            &home,
+            #[cfg(target_os = "macos")]
+            exclusion,
+        );
         let config = SearchConfig::from_env();
         #[cfg(target_os = "macos")]
         let config = SearchConfig {
-            implicit_music_exclusion: (!defaults.is_empty())
-                .then(|| DirectoryIdentity::read(&home))
-                .flatten()
-                .map(|home| (additional_roots.len(), home)),
+            implicit_music_exclusion: exclusion
+                .map(|exclusion| (additional_roots.len(), exclusion)),
             ..config
         };
         // Queue user-selected roots first so an overlapping default root
@@ -726,6 +771,8 @@ impl Search {
         let mut external_queue = BinaryHeap::new();
         #[cfg(target_os = "macos")]
         let mut implicit_music_exclusion = implicit_music_exclusion;
+        #[cfg(target_os = "macos")]
+        let mut explicit_root_paths = HashSet::new();
         for path in roots {
             #[cfg(target_os = "macos")]
             let exclude_music_from =
@@ -747,7 +794,19 @@ impl Search {
             } else {
                 path
             };
-            let Ok(canonical) = fs::canonicalize(&path) else {
+            #[cfg(target_os = "macos")]
+            let resolved = match exclude_music_from {
+                Some(exclusion) => {
+                    let Some(resolved) = exclusion.resolve_directory(&path, &startup_cancel) else {
+                        continue;
+                    };
+                    resolved
+                }
+                None => path.clone(),
+            };
+            #[cfg(not(target_os = "macos"))]
+            let resolved = &path;
+            let Ok(canonical) = fs::canonicalize(resolved) else {
                 continue;
             };
             if !visited.insert(canonical.clone()) {
@@ -757,11 +816,36 @@ impl Search {
             if startup_cancel.load(Ordering::Relaxed) {
                 break;
             }
-            let (system_attribute, modified) = dir_metadata(fs::metadata(&path).ok().as_ref());
+            #[cfg(target_os = "macos")]
+            let metadata_path = if exclude_music_from.is_some() {
+                &canonical
+            } else {
+                &path
+            };
+            #[cfg(not(target_os = "macos"))]
+            let metadata_path = &path;
+            let (system_attribute, modified) =
+                dir_metadata(fs::metadata(metadata_path).ok().as_ref());
             let tier = priority_context.root_tier(&path, system_attribute);
             let queued = QueuedDir::new(priority::rank_dir(path, tier, modified), canonical);
             #[cfg(target_os = "macos")]
-            let queued = queued.with_music_exclusion(exclude_music_from);
+            let queued = {
+                // A prequeued default descendant can otherwise prevent an
+                // explicit ancestor from reaching the same directory.
+                let exclusion = if let Some(exclusion) = exclude_music_from {
+                    (!queued
+                        .canonical
+                        .ancestors()
+                        .any(|path| explicit_root_paths.contains(path)))
+                    .then_some(exclusion)
+                } else {
+                    if implicit_music_exclusion.is_some() {
+                        explicit_root_paths.insert(queued.canonical.clone());
+                    }
+                    None
+                };
+                queued.with_music_exclusion(exclusion)
+            };
             if is_external {
                 external_queue.push(queued);
             } else {
@@ -990,6 +1074,52 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn macos_automatic_roots_do_not_follow_symlinks_into_music() {
+        use std::os::unix::fs::symlink;
+
+        let directory = private_temp_dir();
+        let root = directory.path();
+        let home = root.join("Home");
+        let volumes = root.join("Volumes");
+        let music = home.join("mUsIc");
+        fs::create_dir_all(music.join("Album")).unwrap();
+        fs::create_dir_all(home.join("Project/Music")).unwrap();
+        fs::create_dir(&volumes).unwrap();
+        symlink("mUsIc", home.join("Documents")).unwrap();
+        symlink(home.join("Documents/Album"), volumes.join("Recordings")).unwrap();
+        symlink("../Home/Project/Music", volumes.join("ProjectMusic")).unwrap();
+        symlink("Loop", volumes.join("Loop")).unwrap();
+        fs::write(music.join("Album/private-marker"), []).unwrap();
+        fs::write(home.join("Project/Music/public-marker"), []).unwrap();
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let exclusion = MusicExclusion::for_home(&home).unwrap();
+        let config = format!("~/Documents\n~/Documents/*\n{}/*", volumes.display());
+        let roots = discover_config_roots(&config, &cancel, &home, Some(exclusion));
+        assert_eq!(roots, [volumes.join("ProjectMusic")]);
+
+        let start = |roots, explicit_roots| {
+            Search::start_with_config(
+                SearchQuery::parse("marker"),
+                roots,
+                Arc::clone(&cancel),
+                FileFilter::All,
+                None,
+                SearchConfig {
+                    implicit_music_exclusion: Some((explicit_roots, exclusion)),
+                    ..SearchConfig::from_env()
+                },
+            )
+        };
+        let alias = volumes.join("Recordings");
+        let search = start(vec![alias.clone(), roots[0].clone()], 0);
+        assert_eq!(collect_names(&search), ["public-marker"]);
+        let search = start(vec![alias], 1);
+        assert_eq!(collect_names(&search), ["private-marker"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn macos_implicit_search_skips_music_but_keeps_user_selected_paths() {
         let directory = private_temp_dir();
         let root = directory.path();
@@ -1002,8 +1132,8 @@ mod tests {
         }
         let alias = root.join("DataUsers");
         std::os::unix::fs::symlink(&users, &alias).unwrap();
-        let home_identity = DirectoryIdentity::read(&home).unwrap();
-        assert!(DirectoryIdentity::read(&alias.join("example")) == Some(home_identity));
+        let home_identity = MusicExclusion::for_home(&home).unwrap();
+        assert!(MusicExclusion::for_home(&alias.join("example")) == Some(home_identity));
 
         let start = |mut roots: Vec<PathBuf>, filter| {
             let explicit_roots = roots.len();
@@ -1034,7 +1164,7 @@ mod tests {
 
         let search = start(Vec::new(), FileFilter::MacBundles);
         assert_eq!(collect_names(&search), ["music-public.app"]);
-        for explicit in [users, music] {
+        for explicit in [root.to_owned(), users, music] {
             let search = start(vec![explicit], FileFilter::MacBundles);
             let mut names = collect_names(&search);
             names.sort();
