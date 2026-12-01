@@ -247,6 +247,136 @@ func exerciseSearchSettings() throws {
 }
 
 @MainActor
+func exerciseResultPagingSettings() throws {
+    let suite = "drill-result-paging-test-\(UUID())"
+    guard let defaults = UserDefaults(suiteName: suite) else { throw WindowFailure("Missing test defaults") }
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+    try manager.createDirectory(at: root, withIntermediateDirectories: true)
+    defer {
+        try? manager.removeItem(at: root)
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    let fixtures = (1...10).map { "paged-\($0)" }
+    let retainedNames = ["retained-1", "retained-2"]
+    for name in fixtures + ["exact-1", "exact-2"] + retainedNames {
+        try Data().write(to: root.appendingPathComponent(name))
+    }
+    let sizeKey = "searchResultPageSize"
+    let limitKey = "limitSearchResults"
+    for malformed in ["2" as Any, true as Any, 0 as Any, -1 as Any, 1.5 as Any, 4_294_967_296 as Any] {
+        defaults.set(malformed, forKey: sizeKey)
+        defaults.set("false", forKey: limitKey)
+        let fresh = SearchModel(root: root, defaults: defaults)
+        try require(fresh.pageSize == 10_000 && fresh.limitResults, "Malformed defaults must keep the standard result limit")
+    }
+    defaults.removeObject(forKey: limitKey)
+    defaults.set(2, forKey: sizeKey)
+
+    let model = SearchModel(root: root, defaults: defaults, pollBatchSize: 1)
+    let window = makeSearchWindow(model: model, accessibilityEnabled: true)
+    let driver = WindowDriver(window: window)
+    let panelWindow = makePanel(title: "Result paging fixture", size: NSSize(width: 420, height: 250),
+                                accessibilityEnabled: true) { _ in SearchSettings(model: model) }
+    let panel = WindowDriver(window: panelWindow)
+    defer {
+        panelWindow.close()
+        window.close()
+    }
+    presentPrivateWindow(panelWindow)
+
+    func editableField(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.isEditable { return field }
+        return view.subviews.lazy.compactMap { editableField(in: $0) }.first
+    }
+    func applyPageSize(_ text: String) throws {
+        guard let content = panelWindow.contentView, let field = editableField(in: content),
+              panelWindow.makeFirstResponder(field),
+              let editor = panelWindow.firstResponder as? NSTextView, editor.isFieldEditor else {
+            throw WindowFailure("Could not focus the Results per page field")
+        }
+        editor.selectAll(nil)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        try press("Apply", in: panel)
+    }
+    func waitForPause(at count: Int) throws {
+        try driver.wait("Expected the scan to pause after \(count) results") {
+            model.canContinue && model.rows.count == count
+        }
+    }
+
+    model.query = "paged"
+    try waitForPause(at: 2)
+    let originalPaths = Set(model.rows.map(\.path))
+    let selection = model.rows.first?.id
+    model.selection = selection
+
+    for malformed in ["0", "-1", "1.5", "4294967296", "invalid", ""] {
+        try applyPageSize(malformed)
+        try require(model.pageSize == 2 && model.canContinue && model.rows.count == 2
+                    && defaults.integer(forKey: sizeKey) == 2,
+                    "Invalid page size \(malformed.debugDescription) changed the active or saved limit")
+    }
+    try applyPageSize("3")
+    try waitForPause(at: 3)
+    try require(model.selection == selection && originalPaths.isSubset(of: model.rows.map(\.path)),
+                "Increasing the page size must retain the visible rows and selection")
+
+    model.resume()
+    try waitForPause(at: 6)
+    try applyPageSize("1")
+    try require(model.canContinue && model.rows.count == 6, "Reducing a page must preserve delivered rows")
+    model.resume()
+    try waitForPause(at: 7)
+    try press("Pause after a page of results", in: panel)
+    try driver.wait("Disabling the limit must release the paused scan") {
+        model.phase == .finished && Set(model.rows.map(\.name)) == Set(fixtures)
+    }
+    try require(model.rows.count == fixtures.count && model.selection == selection,
+                "Finishing without a limit must keep the selection and deliver each hit once")
+    let reopened = SearchModel(root: root, defaults: defaults)
+    try require(!reopened.limitResults && reopened.pageSize == 1, "Disabling must remember the page size across launches")
+
+    model.waitAfterPoll = { _ in try await Task.sleep(nanoseconds: 80_000_000) }
+    model.query = "paged-"
+    try driver.wait("Expected unlimited search to stream past one result") {
+        model.isSearching && model.rows.count >= 3
+    }
+    let unlimitedCount = model.rows.count
+    try press("Pause after a page of results", in: panel)
+    try waitForPause(at: unlimitedCount)
+    model.stop()
+    model.setLimitResults(false)
+    try require(model.phase == .stopped && model.rows.count == unlimitedCount,
+                "Disabling the limit after Stop must preserve the stopped scan")
+
+    model.setLimitResults(true)
+    try applyPageSize("2")
+    model.query = "exact"
+    try driver.wait("An exact page must finish without Continue") {
+        model.phase == .finished && model.rows.count == 2
+    }
+
+    try applyPageSize("1")
+    model.query = "retained"
+    try waitForPause(at: 1)
+    guard let unseenName = retainedNames.first(where: { $0 != model.rows.first?.name }) else {
+        throw WindowFailure("Could not identify the retained result")
+    }
+    try manager.removeItem(at: root.appendingPathComponent(unseenName))
+    try applyPageSize("2")
+    try driver.wait("Increasing the boundary must deliver the retained hit from the same scan") {
+        model.phase == .finished && model.rows.count == 2 && Set(model.rows.map(\.name)) == Set(retainedNames)
+    }
+
+    try applyPageSize("4294967295")
+    let largest = SearchModel(root: root, defaults: defaults)
+    try require(model.phase == .finished && model.rows.count == 2 && largest.pageSize == .max,
+                "The full UInt32 range must persist without restarting a finished scan")
+}
+
+@MainActor
 private func exercisePermissionChoices() throws {
     let manager = FileManager.default
     let folder = manager.temporaryDirectory.appendingPathComponent("drill-permission-test-\(UUID())", isDirectory: true)

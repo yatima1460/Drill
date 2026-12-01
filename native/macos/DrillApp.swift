@@ -105,8 +105,8 @@ final class DrillDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation
     }
 
     @objc private func showSearchSettings(_ sender: Any?) {
-        presentPanel("Search", size: NSSize(width: 420, height: 170)) { _ in
-            SearchSettingsPanel(model: model)
+        presentPanel("Search", size: NSSize(width: 420, height: 250)) { _ in
+            SearchSettings(model: model)
         }
     }
 
@@ -169,17 +169,6 @@ final class DrillDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation
         help.addItem(withTitle: "Syntax", action: #selector(showSyntax(_:)), keyEquivalent: "").target = self
         NSApp.helpMenu = help
         NSApp.mainMenu = main
-    }
-}
-
-private struct SearchSettingsPanel: View {
-    @ObservedObject var model: SearchModel
-
-    var body: some View {
-        SearchSettings(searchInsidePhotosLibraries: Binding(
-            get: { model.searchInsidePhotosLibraries },
-            set: model.setSearchInsidePhotosLibraries
-        ))
     }
 }
 

@@ -116,6 +116,7 @@ private struct WindowInteractionTest {
             try exerciseResultIcons()
             try exercisePanels()
             try exerciseSearchSettings()
+            try exerciseResultPagingSettings()
             print("SwiftUI interaction checks passed for search, the results table, icons, menus and settings")
         } catch {
             FileHandle.standardError.write(Data("SwiftUI window test failed: \(error)\n".utf8))
@@ -141,8 +142,12 @@ private struct WindowInteractionTest {
         app.finishLaunching()
         try checkResultActions()
         var opened: [URL] = []
+        guard let defaults = UserDefaults(suiteName: root.lastPathComponent) else {
+            throw WindowFailure("Missing test defaults")
+        }
+        defer { defaults.removePersistentDomain(forName: root.lastPathComponent) }
         // One hit per UI tick makes the in-flight states observable on a tiny real filesystem.
-        let model = SearchModel(root: root, pollBatchSize: 1, pageSize: 3) { opened.append($0) }
+        let model = SearchModel(root: root, defaults: defaults, pollBatchSize: 1, pageSize: 3) { opened.append($0) }
         model.waitAfterPoll = { _ in try await Task.sleep(nanoseconds: 30_000_000) }
         let window = makeSearchWindow(model: model, accessibilityEnabled: true)
         defer { window.orderOut(nil) }
