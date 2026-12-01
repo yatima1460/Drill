@@ -108,15 +108,16 @@ func exerciseResultViews() throws {
         return tree.numberOfRows == 8 && label(tree, tree.selectedRow)?.stringValue == "Café"
             && emphasized(label(tree, tree.selectedRow), at: 0)
     }
-    guard let tree = tree(), let ancestor = tree.item(atRow: 0),
-          let selected = tree.item(atRow: tree.selectedRow) else { throw WindowFailure("Missing Tree items") }
-    try require(tree.delegate?.outlineView?(tree, shouldSelectItem: ancestor) == false,
+    guard let initialTree = tree(), let ancestor = initialTree.item(atRow: 0) else {
+        throw WindowFailure("Missing Tree items")
+    }
+    try require(initialTree.delegate?.outlineView?(initialTree, shouldSelectItem: ancestor) == false,
                 "A synthetic ancestor should only disclose children")
-    let replacementBranches = (0..<tree.numberOfRows).filter { label(tree, $0)?.stringValue == "\u{fffd}" }
+    let replacementBranches = (0..<initialTree.numberOfRows).filter { label(initialTree, $0)?.stringValue == "\u{fffd}" }
     try require(replacementBranches.count == 2, "Lossy display names must not merge distinct raw directory paths")
-    tree.collapseItem(ancestor)
-    try require(tree.numberOfRows == 1 && model.selection == app.path,
-                "Collapsing an ancestor should preserve the hidden result selection (rows: \(tree.numberOfRows), selection: \(String(describing: model.selection)))")
+    initialTree.collapseItem(ancestor)
+    try require(initialTree.numberOfRows == 1 && model.selection == app.path,
+                "Collapsing an ancestor should preserve the hidden result selection")
     model.resultsView = .table
     try driver.wait("Switching out of Tree should preserve sorting and selection") {
         table()?.numberOfColumns == 4 && model.sort == sort && model.selection == app.path
@@ -124,11 +125,26 @@ func exerciseResultViews() throws {
     model.append([sample("Café new.app", directory: true)])
     model.resultsView = .tree
     try driver.wait("Tree should restore a collapsed branch after streaming in another view") {
-        tree.numberOfRows == 1 && !tree.isItemExpanded(ancestor)
+        guard let tree = tree(), let root = tree.item(atRow: 0) else { return false }
+        return tree.numberOfRows == 1 && !tree.isItemExpanded(root)
     }
-    tree.expandItem(ancestor)
+    guard let resumedTree = tree(), let root = resumedTree.item(atRow: 0) else {
+        throw WindowFailure("Missing resumed Tree")
+    }
+    resumedTree.expandItem(root)
     try driver.wait("Expanding a branch should restore its selected result") {
-        tree.numberOfRows == 9 && tree.selectedRow == tree.row(forItem: selected)
+        resumedTree.numberOfRows == 9 && model.selection == app.path
+            && label(resumedTree, resumedTree.selectedRow)?.stringValue == "Café"
+    }
+
+    // A sorted stream can add rows to an existing branch and move that branch
+    // earlier when its earliest result changes.
+    let laterMatch = sample("Café zzz.app", directory: false, parent: Data([0xfe, 0x2f]))
+    model.append([laterMatch, sample("Café a.app", directory: true, parent: Data("new folder/".utf8))])
+    try driver.wait("Tree should insert new branches and reposition existing ones in matching order") {
+        resumedTree.numberOfRows == 12 && label(resumedTree, 2)?.stringValue == "\u{fffd}"
+            && label(resumedTree, 3)?.stringValue == laterMatch.name
+            && label(resumedTree, resumedTree.selectedRow)?.stringValue == "Café"
     }
 
     model.mode = .apps
@@ -136,8 +152,8 @@ func exerciseResultViews() throws {
     model.stop()
     model.append([app])
     try driver.wait("Tree should persist across search replacement and show the Apps name") {
-        (table() as? NSOutlineView) === tree && tree.numberOfRows == 2 && label(tree, 1)?.stringValue == "Café"
-            && emphasized(label(tree, 1), at: 0)
+        tree() === resumedTree && resumedTree.numberOfRows == 2 && label(resumedTree, 1)?.stringValue == "Café"
+            && emphasized(label(resumedTree, 1), at: 0)
     }
 
     // One supplementary character before a normalized literal occupies two UTF-16 units.

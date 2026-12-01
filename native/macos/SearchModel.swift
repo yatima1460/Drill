@@ -118,6 +118,8 @@ private final class HitBatch {
 @MainActor
 final class SearchModel: ObservableObject {
     enum Phase { case idle, searching, paused, stopped, finished, invalid }
+    enum RowChange { case appended([SearchRow]), replaced }
+
 
     private static let searchInsidePhotosLibrariesKey = "searchInsidePhotosLibraries"
     private static let limitResultsKey = "limitSearchResults"
@@ -134,6 +136,8 @@ final class SearchModel: ObservableObject {
     @Published var selection: Data?
     @Published private(set) var rows: [SearchRow] = [] { didSet { rowsRevision &+= 1 } }
     private(set) var rowsRevision: UInt = 0
+    // Only the active Tree consumes deltas. The other views read rows directly.
+    var onRowsChanged: ((RowChange) -> Void)?
     private(set) var sort: ResultSort?
     @Published private(set) var phase = Phase.idle
     @Published private(set) var validationMessage: String?
@@ -278,6 +282,7 @@ final class SearchModel: ObservableObject {
         discardHandle()
         selection = nil
         rows.removeAll()
+        onRowsChanged?(.replaced)
         exactCount = 0
         prefixCount = 0
         pageStart = 0
@@ -396,6 +401,7 @@ final class SearchModel: ObservableObject {
         guard sort != order else { return }
         sort = order
         rows.sort(by: order.precedes)
+        onRowsChanged?(.replaced)
     }
 
     func append(_ batch: [SearchRow]) {
@@ -436,5 +442,6 @@ final class SearchModel: ObservableObject {
                 rows.append(contentsOf: partial)
             }
         }
+        onRowsChanged?(.appended(batch))
     }
 }

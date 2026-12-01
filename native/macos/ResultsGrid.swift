@@ -100,23 +100,15 @@ private final class ResultTile: NSCollectionViewItem {
 }
 
 @MainActor
-final class ResultsGrid: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate, ResultsSurface {
+final class ResultsGrid: FlatResults, NSCollectionViewDataSource, NSCollectionViewDelegate, ResultsSurface {
     let scroll: NSScrollView
     private let grid: NativeResultsGrid
-    private let model: SearchModel
-    private let defaults: UserDefaults
-    private var rows: [SearchRow] = []
-    private var revision: UInt?
-    private var presentation: ResultPresentation?
-    private var applying = false
 
     init(model: SearchModel, input: ResultInput, defaults: UserDefaults) {
-        self.model = model
-        self.defaults = defaults
         let grid = NativeResultsGrid()
         self.grid = grid
         scroll = resultScroll(document: grid)
-        super.init()
+        super.init(model: model, defaults: defaults)
         let layout = NSCollectionViewFlowLayout()
         layout.itemSize = NSSize(width: 128, height: 66)
         layout.sectionInset = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
@@ -140,9 +132,7 @@ final class ResultsGrid: NSObject, NSCollectionViewDataSource, NSCollectionViewD
         defer { applying = false }
         let refreshAppearance = !presentation.displaysSameStyle(as: self.presentation)
         self.presentation = presentation
-        if revision != model.rowsRevision {
-            revision = model.rowsRevision
-            rows = model.rows
+        if readNewRows() != nil {
             grid.reloadData()
         } else if refreshAppearance {
             for tile in grid.visibleItems() {
@@ -152,7 +142,7 @@ final class ResultsGrid: NSObject, NSCollectionViewDataSource, NSCollectionViewD
             }
         }
 
-        let selected = model.selection.flatMap { path in rows.firstIndex { $0.path == path } }
+        let selected = selectedIndex
         let index = selected.map { IndexPath(item: $0, section: 0) }
         let selection = index.map { Set([$0]) } ?? []
         if grid.selectionIndexPaths != selection {
@@ -160,8 +150,6 @@ final class ResultsGrid: NSObject, NSCollectionViewDataSource, NSCollectionViewD
             if !selection.isEmpty { grid.scrollToItems(at: selection, scrollPosition: .nearestVerticalEdge) }
         }
     }
-
-    private func row(at index: Int) -> SearchRow? { rows.indices.contains(index) ? rows[index] : nil }
 
     func numberOfSections(in collectionView: NSCollectionView) -> Int { 1 }
     func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int { rows.count }

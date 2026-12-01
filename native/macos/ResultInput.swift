@@ -37,6 +37,20 @@ final class ResultInput {
         }
     }
 
+    func mouseDown(_ event: NSEvent, in table: NSTableView,
+                   rowAtIndex: (Int) -> SearchRow?, forward: () -> Void) {
+        mouseDown(event, in: table, rowAt: { rowAtIndex(table.row(at: $0)) }, selectAt: {
+            table.selectRowIndexes(IndexSet(integer: table.row(at: $0)), byExtendingSelection: false)
+        }, forward: forward)
+    }
+
+    func menu(for event: NSEvent, in table: NSTableView, rowAtIndex: (Int) -> SearchRow?) -> NSMenu? {
+        let index = table.row(at: table.convert(event.locationInWindow, from: nil))
+        guard let result = rowAtIndex(index) else { return nil }
+        table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+        return menu(for: result)
+    }
+
     func menu(for row: SearchRow) -> NSMenu {
         ResultActions().makeMenu(for: row, model: model, preview: preview)
     }

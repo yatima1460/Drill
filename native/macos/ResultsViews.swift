@@ -13,6 +13,40 @@ protocol ResultsSurface: AnyObject {
     func update(_ presentation: ResultPresentation)
 }
 
+@MainActor
+class FlatResults: NSObject {
+    let model: SearchModel
+    let defaults: UserDefaults
+    private(set) var rows: [SearchRow] = []
+    private var revision: UInt?
+    var presentation: ResultPresentation?
+    var applying = false
+
+    init(model: SearchModel, defaults: UserDefaults) {
+        self.model = model
+        self.defaults = defaults
+    }
+
+    func readNewRows() -> [SearchRow]? {
+        guard revision != model.rowsRevision else { return nil }
+        let previous = rows
+        rows = model.rows
+        revision = model.rowsRevision
+        return previous
+    }
+
+    func discardRows() {
+        rows.removeAll()
+        revision = nil
+    }
+
+    func row(at index: Int) -> SearchRow? { rows.indices.contains(index) ? rows[index] : nil }
+
+    var selectedIndex: Int? {
+        model.selection.flatMap { path in rows.firstIndex { $0.path == path } }
+    }
+}
+
 struct ResultsViews: NSViewRepresentable {
     @ObservedObject var model: SearchModel
     let appearance: ResultAppearance
@@ -34,6 +68,7 @@ final class ResultsHost: NSView {
     private let input: ResultInput
     private var activeMode: ResultsViewMode?
     private var activeSurface: (any ResultsSurface)?
+    private let treeDisclosure = TreeDisclosure()
     private var surfaces: [ResultsViewMode: any ResultsSurface] = [:]
     private var query: String?
     private var isApps = false
@@ -86,6 +121,11 @@ final class ResultsHost: NSView {
         let responder = window?.firstResponder as? NSView
         let retainFocus = activeSurface.map { responder?.isDescendant(of: $0.scroll) == true } ?? false
         activeSurface?.scroll.removeFromSuperview()
+        (activeSurface as? FlatResults)?.discardRows()
+        if activeMode == .tree {
+            model.onRowsChanged = nil
+            surfaces[.tree] = nil
+        }
         let next = surface(for: mode)
         activeMode = mode
         activeSurface = next
@@ -93,6 +133,7 @@ final class ResultsHost: NSView {
         next.scroll.autoresizingMask = [.width, .height]
         addSubview(next.scroll)
         next.update(presentation)
+        (next as? ResultsTree)?.start()
         if retainFocus { window?.makeFirstResponder(next.scroll.documentView) }
     }
 
@@ -102,7 +143,8 @@ final class ResultsHost: NSView {
         switch mode {
         case .table, .list: surface = ResultsTable(model: model, input: input, defaults: defaults, list: mode == .list)
         case .grid: surface = ResultsGrid(model: model, input: input, defaults: defaults)
-        case .tree: surface = ResultsTree(model: model, input: input, defaults: defaults)
+        case .tree:
+            surface = ResultsTree(model: model, input: input, defaults: defaults, disclosure: treeDisclosure)
         }
         surfaces[mode] = surface
         return surface

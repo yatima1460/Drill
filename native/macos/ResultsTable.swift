@@ -5,17 +5,12 @@ class NativeResultsTable: NSTableView {
     var input: ResultInput?
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        let index = row(at: convert(event.locationInWindow, from: nil))
-        guard let result = rowAtIndex(index) else { return nil }
-        selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-        return input?.menu(for: result)
+        input?.menu(for: event, in: self, rowAtIndex: rowAtIndex)
     }
 
     override func mouseDown(with event: NSEvent) {
         guard let input else { return super.mouseDown(with: event) }
-        input.mouseDown(event, in: self, rowAt: { self.rowAtIndex(self.row(at: $0)) }, selectAt: {
-            self.selectRowIndexes(IndexSet(integer: self.row(at: $0)), byExtendingSelection: false)
-        }, forward: { super.mouseDown(with: event) })
+        input.mouseDown(event, in: self, rowAtIndex: rowAtIndex) { super.mouseDown(with: event) }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -97,24 +92,16 @@ final class ResultCell: NSTableCellView {
 }
 
 @MainActor
-final class ResultsTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, ResultsSurface {
+final class ResultsTable: FlatResults, NSTableViewDataSource, NSTableViewDelegate, ResultsSurface {
     let scroll: NSScrollView
     private let table: NativeResultsTable
-    private let model: SearchModel
-    private let defaults: UserDefaults
-    private var rows: [SearchRow] = []
-    private var revision: UInt?
-    private var presentation: ResultPresentation?
-    private var applying = false
 
     init(model: SearchModel, input: ResultInput, defaults: UserDefaults, list: Bool,
          table: NativeResultsTable? = nil) {
-        self.model = model
-        self.defaults = defaults
         let table = table ?? NativeResultsTable()
         self.table = table
         scroll = resultScroll(document: table, horizontally: !list)
-        super.init()
+        super.init(model: model, defaults: defaults)
 
         table.style = .fullWidth
         table.usesAlternatingRowBackgroundColors = !list
@@ -150,7 +137,6 @@ final class ResultsTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
         table.input = input
     }
 
-    private func row(at index: Int) -> SearchRow? { rows.indices.contains(index) ? rows[index] : nil }
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     func update(_ presentation: ResultPresentation) {
@@ -159,10 +145,7 @@ final class ResultsTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
         let refreshAppearance = !presentation.displaysSameStyle(as: self.presentation)
         self.presentation = presentation
 
-        if revision != model.rowsRevision {
-            let previous = rows
-            rows = model.rows
-            revision = model.rowsRevision
+        if let previous = readNewRows() {
             table.noteNumberOfRowsChanged()
             // Keep unchanged visible cells alive, including their asynchronous file icons.
             let visible = table.rows(in: table.visibleRect)
@@ -185,7 +168,7 @@ final class ResultsTable: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
                 }
             }
         }
-        let selected = model.selection.flatMap { path in rows.firstIndex { $0.path == path } } ?? -1
+        let selected = selectedIndex ?? -1
         if selected != table.selectedRow {
             if selected >= 0 {
                 table.selectRowIndexes(IndexSet(integer: selected), byExtendingSelection: false)

@@ -1,40 +1,39 @@
 import AppKit
 
+private struct TreePosition {
+    let hit: SearchRow
+    let arrival: Int
+
+    func precedes(_ other: Self, sort: ResultSort?) -> Bool {
+        if let sort {
+            if hit.path != other.hit.path { return sort.precedes(hit, other.hit) }
+        } else {
+            let rank = min(hit.rank, 2), otherRank = min(other.hit.rank, 2)
+            if rank != otherRank { return rank < otherRank }
+        }
+        return arrival < other.arrival
+    }
+}
+
 private final class ResultTreeNode: NSObject {
     let path: Data
     let name: String
+    weak var parent: ResultTreeNode?
+    var first: TreePosition
     var result: SearchRow?
     var children: [ResultTreeNode] = []
 
-    init(path: Data) {
+    init(path: Data, first: TreePosition, parent: ResultTreeNode?) {
         self.path = path
+        self.first = first
+        self.parent = parent
         let name = path.drop(while: { $0 == 0x2f }).split(separator: 0x2f).last
         self.name = name.map { String(decoding: $0, as: UTF8.self) } ?? "/"
     }
 }
 
-private struct ResultHierarchy {
-    private(set) var roots: [ResultTreeNode] = []
-    private(set) var nodes: [Data: ResultTreeNode] = [:]
-
-    init(rows: [SearchRow], previous: [Data: ResultTreeNode]) {
-        func node(for path: Data) -> ResultTreeNode {
-            if let node = nodes[path] { return node }
-            let entry = previous[path] ?? ResultTreeNode(path: path)
-            entry.result = nil
-            entry.children.removeAll()
-            nodes[path] = entry
-            if let slash = path.lastIndex(of: 0x2f), slash > path.startIndex {
-                node(for: Data(path.prefix(upTo: slash))).children.append(entry)
-            } else {
-                roots.append(entry)
-            }
-            return entry
-        }
-        // Keep byte-identical ancestors shared even when different invalid UTF-8
-        // directory names produce the same label.
-        for row in rows { node(for: row.path).result = row }
-    }
+final class TreeDisclosure {
+    var collapsed: Set<Data> = []
 }
 
 private final class NativeResultsTree: NSOutlineView {
@@ -47,10 +46,7 @@ private final class NativeResultsTree: NSOutlineView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        let index = row(at: convert(event.locationInWindow, from: nil))
-        guard let result = result(at: index) else { return nil }
-        selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-        return input?.menu(for: result)
+        input?.menu(for: event, in: self, rowAtIndex: result(at:))
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -60,9 +56,7 @@ private final class NativeResultsTree: NSOutlineView {
         if index >= 0, frameOfOutlineCell(atRow: index).contains(point) {
             return super.mouseDown(with: event)
         }
-        input.mouseDown(event, in: self, rowAt: { self.result(at: self.row(at: $0)) }, selectAt: {
-            self.selectRowIndexes(IndexSet(integer: self.row(at: $0)), byExtendingSelection: false)
-        }, forward: { super.mouseDown(with: event) })
+        input.mouseDown(event, in: self, rowAtIndex: result(at:)) { super.mouseDown(with: event) }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -82,16 +76,17 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
     private let outline: NativeResultsTree
     private let model: SearchModel
     private let defaults: UserDefaults
-    private var hierarchy = ResultHierarchy(rows: [], previous: [:])
-    private var collapsed: Set<Data> = []
-    private var revision: UInt?
+    private let disclosure: TreeDisclosure
+    private var roots: [ResultTreeNode] = []
+    private var nodes: [Data: ResultTreeNode] = [:]
+    private var nextArrival = 0
     private var presentation: ResultPresentation?
     private var applying = false
-    private var visiblePaths: [Data] = []
 
-    init(model: SearchModel, input: ResultInput, defaults: UserDefaults) {
+    init(model: SearchModel, input: ResultInput, defaults: UserDefaults, disclosure: TreeDisclosure) {
         self.model = model
         self.defaults = defaults
+        self.disclosure = disclosure
         let outline = NativeResultsTree()
         self.outline = outline
         scroll = resultScroll(document: outline)
@@ -108,25 +103,26 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         outline.setAccessibilityIdentifier("search-results")
         outline.input = input
         outline.firstResultRow = { [weak self] in
-            guard let self, let path = self.visiblePaths.first, let node = self.hierarchy.nodes[path] else { return nil }
-            return self.outline.row(forItem: node)
+            self?.resultRow(startingAt: 0, step: 1)
         }
         outline.dataSource = self
         outline.delegate = self
     }
 
+    func start() {
+        replaceRows()
+        model.onRowsChanged = { [weak self] change in
+            guard let self else { return }
+            switch change {
+            case .appended(let batch): self.append(batch)
+            case .replaced: self.replaceRows()
+            }
+        }
+    }
+
     func update(_ presentation: ResultPresentation) {
-        applying = true
-        defer { applying = false }
-        let refreshAppearance = !presentation.displaysSameStyle(as: self.presentation)
-        self.presentation = presentation
-        if revision != model.rowsRevision {
-            revision = model.rowsRevision
-            hierarchy = ResultHierarchy(rows: model.rows, previous: hierarchy.nodes)
-            outline.reloadData()
-            expand(hierarchy.roots)
-            refreshVisiblePaths()
-        } else if refreshAppearance {
+        if !presentation.displaysSameStyle(as: self.presentation) {
+            self.presentation = presentation
             outline.enumerateAvailableRowViews { _, row in
                 if let cell = self.outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? ResultCell,
                    let node = self.outline.item(atRow: row) as? ResultTreeNode {
@@ -134,18 +130,135 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
                 }
             }
         }
+        applying = true
+        restoreSelection()
+        applying = false
+    }
+
+    private func replaceRows() {
+        applying = true
+        defer { applying = false }
+        nodes.removeAll()
+        roots.removeAll()
+        nextArrival = 0
+        for row in model.rows { _ = insert(row, intoOutline: false) }
+        outline.reloadData()
+        expand(roots)
         restoreSelection()
     }
 
+    private func append(_ batch: [SearchRow]) {
+        applying = true
+        defer { applying = false }
+        var changed: Set<ResultTreeNode> = []
+        outline.beginUpdates()
+        for row in batch {
+            changed.formUnion(insert(row, intoOutline: true))
+        }
+        outline.endUpdates()
+        // The first child makes its parent expandable. Wait until insertions
+        // finish before asking AppKit to reload or expand those visible items.
+        for node in changed where outline.row(forItem: node) >= 0 {
+            outline.reloadItem(node)
+            if !node.children.isEmpty, !disclosure.collapsed.contains(node.path) {
+                if !outline.isItemExpanded(node) {
+                    outline.expandItem(node)
+                    expand(node.children)
+                }
+            }
+        }
+        restoreSelection()
+    }
+
+    private func insert(_ hit: SearchRow, intoOutline: Bool) -> [ResultTreeNode] {
+        let position = TreePosition(hit: hit, arrival: nextArrival)
+        nextArrival += 1
+        let sort = model.sort
+        var changed: [ResultTreeNode] = []
+
+        func index(in siblings: [ResultTreeNode], for position: TreePosition) -> Int {
+            var low = 0, high = siblings.count
+            while low < high {
+                let middle = low + (high - low) / 2
+                if siblings[middle].first.precedes(position, sort: sort) { low = middle + 1 }
+                else { high = middle }
+            }
+            return low
+        }
+
+        func editSiblings(of parent: ResultTreeNode?, _ edit: (inout [ResultTreeNode]) -> Void) {
+            if let parent { edit(&parent.children) }
+            else { edit(&roots) }
+        }
+
+        func showingChildren(of parent: ResultTreeNode?) -> Bool {
+            guard intoOutline else { return false }
+            guard let parent else { return true }
+            return outline.row(forItem: parent) >= 0 && outline.isItemExpanded(parent)
+        }
+
+        func promote(_ node: ResultTreeNode) {
+            guard position.precedes(node.first, sort: sort) else { return }
+            if let parent = node.parent { promote(parent) }
+            var old = 0, new = 0
+            editSiblings(of: node.parent) { siblings in
+                old = index(in: siblings, for: node.first)
+                new = index(in: siblings, for: position)
+                node.first = position
+                if old != new {
+                    siblings.remove(at: old)
+                    siblings.insert(node, at: new)
+                }
+            }
+            if old != new, showingChildren(of: node.parent) {
+                outline.moveItem(at: old, inParent: node.parent, to: new, inParent: node.parent)
+            }
+        }
+
+        func node(for path: Data, result: SearchRow? = nil) -> ResultTreeNode {
+            if let node = nodes[path] {
+                promote(node)
+                if let result {
+                    node.result = result
+                    if intoOutline { changed.append(node) }
+                }
+                return node
+            }
+            let parent: ResultTreeNode?
+            if let slash = path.lastIndex(of: 0x2f), slash > path.startIndex {
+                parent = node(for: Data(path.prefix(upTo: slash)))
+            } else {
+                parent = nil
+            }
+            let entry = ResultTreeNode(path: path, first: position, parent: parent)
+            entry.result = result
+            nodes[path] = entry
+            var insertion = 0
+            editSiblings(of: parent) { siblings in
+                insertion = index(in: siblings, for: position)
+                siblings.insert(entry, at: insertion)
+            }
+            if showingChildren(of: parent) {
+                outline.insertItems(at: IndexSet(integer: insertion), inParent: parent, withAnimation: [])
+            }
+            if intoOutline, let parent, parent.children.count == 1 { changed.append(parent) }
+            return entry
+        }
+
+        // Raw path bytes distinguish ancestors even if their lossy labels match.
+        _ = node(for: hit.path, result: hit)
+        return changed
+    }
+
     private func expand(_ nodes: [ResultTreeNode]) {
-        for node in nodes where !node.children.isEmpty && !collapsed.contains(node.path) {
+        for node in nodes where !node.children.isEmpty && !disclosure.collapsed.contains(node.path) {
             if !outline.isItemExpanded(node) { outline.expandItem(node) }
             expand(node.children)
         }
     }
 
     private func restoreSelection() {
-        let selected = model.selection.flatMap { hierarchy.nodes[$0] }.map { outline.row(forItem: $0) } ?? -1
+        let selected = model.selection.flatMap { nodes[$0] }.map { outline.row(forItem: $0) } ?? -1
         guard selected != outline.selectedRow else { return }
         if selected >= 0 {
             outline.selectRowIndexes(IndexSet(integer: selected), byExtendingSelection: false)
@@ -155,21 +268,26 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         }
     }
 
-    private func refreshVisiblePaths() {
-        visiblePaths = (0..<outline.numberOfRows).compactMap {
-            (outline.item(atRow: $0) as? ResultTreeNode)?.result?.path
+    private func resultRow(startingAt start: Int, step: Int) -> Int? {
+        var row = start
+        while row >= 0 && row < outline.numberOfRows {
+            if (outline.item(atRow: row) as? ResultTreeNode)?.result != nil { return row }
+            row += step
         }
+        return nil
     }
 
     func moveSelection(by offset: Int) {
-        guard !visiblePaths.isEmpty else { return }
-        let current = model.selection.flatMap { visiblePaths.firstIndex(of: $0) } ?? -1
-        let target = max(-1, min(visiblePaths.count - 1, current + offset))
-        model.selection = target < 0 ? nil : visiblePaths[target]
+        let current = model.selection.flatMap { nodes[$0] }.map { outline.row(forItem: $0) } ?? -1
+        if let row = resultRow(startingAt: current + offset, step: offset) {
+            model.selection = (outline.item(atRow: row) as? ResultTreeNode)?.result?.path
+        } else if offset < 0 {
+            model.selection = nil
+        }
     }
 
     private func children(of item: Any?) -> [ResultTreeNode] {
-        (item as? ResultTreeNode)?.children ?? hierarchy.roots
+        (item as? ResultTreeNode)?.children ?? roots
     }
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { children(of: item).count }
@@ -199,7 +317,7 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         let selected = outline.selectedRow
         if selected >= 0 {
             model.selection = (outline.item(atRow: selected) as? ResultTreeNode)?.result?.path
-        } else if let path = model.selection, let node = hierarchy.nodes[path], outline.row(forItem: node) >= 0 {
+        } else if let path = model.selection, let node = nodes[path], outline.row(forItem: node) >= 0 {
             // AppKit may send the deselection after the collapse notification.
             // If the item became hidden, retain its path until it is visible again.
             model.selection = nil
@@ -209,23 +327,21 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
     func outlineViewItemWillCollapse(_ notification: Notification) {
         guard !applying, let node = notification.userInfo?["NSObject"] as? ResultTreeNode else { return }
         applying = true
-        collapsed.insert(node.path)
+        disclosure.collapsed.insert(node.path)
     }
 
     func outlineViewItemDidCollapse(_ notification: Notification) {
         guard let node = notification.userInfo?["NSObject"] as? ResultTreeNode,
-              collapsed.contains(node.path) else { return }
-        refreshVisiblePaths()
+              disclosure.collapsed.contains(node.path) else { return }
         restoreSelection()
         applying = false
     }
 
     func outlineViewItemDidExpand(_ notification: Notification) {
         guard !applying, let node = notification.userInfo?["NSObject"] as? ResultTreeNode else { return }
-        collapsed.remove(node.path)
+        disclosure.collapsed.remove(node.path)
         applying = true
         expand(node.children)
-        refreshVisiblePaths()
         restoreSelection()
         applying = false
     }
