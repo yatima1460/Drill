@@ -5,9 +5,15 @@
 #include "DrillDesktop.h"
 
 typedef struct DrillGtkActions DrillGtkActions;
+typedef enum { DRILL_GTK_TABLE, DRILL_GTK_GRID, DRILL_GTK_LIST, DRILL_GTK_TREE } DrillGtkViewMode;
 
 DrillGtkActions *drill_gtk_actions_new(GtkWindow *window, GtkWidget *search_entry,
-                                      GtkWidget *tree_view, DrillModel *model);
+                                      GtkWidget *results, DrillModel *model,
+                                      void (*view_changed)(void *, DrillGtkViewMode),
+                                      void (*display_changed)(void *), void *context);
+void drill_gtk_actions_set_view(DrillGtkActions *actions, GtkWidget *view);
+gboolean drill_gtk_actions_highlight_matches(const DrillGtkActions *actions);
+gboolean drill_gtk_actions_monospaced_metadata(const DrillGtkActions *actions);
 void drill_gtk_actions_free(DrillGtkActions *actions);
 GtkWidget *drill_gtk_actions_menubar(DrillGtkActions *actions);
 void drill_gtk_actions_update(DrillGtkActions *actions, const DrillState *state);
