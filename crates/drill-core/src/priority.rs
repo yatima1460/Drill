@@ -38,6 +38,8 @@ const UNIX_SYSTEM_PREFIXES: &[&str] = &[
     "System", "Library", "private", "usr", "bin", "sbin", "proc", "sys", "dev",
 ];
 
+const MACOS_DATA_VOLUME: &[&str] = &["System", "Volumes", "Data"];
+
 const BLACK_HOLE_NAMES: &[&str] = &[
     ".git",
     ".hg",
@@ -448,14 +450,25 @@ impl PriorityContext {
     ) -> SubtreeTier {
         let text = path.to_string_lossy();
         let display = parse_path_with(&text, self.platform.windows_separators());
-        // Keep platform aliases such as macOS /var in the display path for prefix policy.
         if (system_attribute && !display.components.is_empty()) || self.is_system_prefix(&display) {
             return SubtreeTier::SystemHidden;
         }
 
         let canonical_text = canonical.to_string_lossy();
-        let resolved = parse_path_with(&canonical_text, self.platform.windows_separators());
-        if self.platform == PlatformPolicy::Windows && self.is_system_prefix(&resolved) {
+        let mut resolved = parse_path_with(&canonical_text, self.platform.windows_separators());
+        let macos_root =
+            self.platform == PlatformPolicy::MacOs && resolved.root == PathRoot::Rooted;
+        if macos_root && resolved.components.starts_with(MACOS_DATA_VOLUME) {
+            // The Data volume also contains ordinary paths such as /Users.
+            resolved.components.drain(..MACOS_DATA_VOLUME.len());
+        }
+        // Resolving /var and /tmp inserts /private, even for ordinary search roots.
+        let macos_variable_data = macos_root
+            && matches!(
+                resolved.components.as_slice(),
+                ["private", "var" | "tmp", ..]
+            );
+        if !macos_variable_data && self.is_system_prefix(&resolved) {
             return SubtreeTier::SystemHidden;
         }
         let leaf = display.components.last().copied().unwrap_or("");
@@ -954,6 +967,75 @@ mod tests {
             ),
             SubtreeTier::SystemHidden
         );
+    }
+
+    #[test]
+    fn resolved_linux_system_paths_demote_aliases() {
+        let linux = PriorityContext::with_policy(None, &[], PlatformPolicy::Linux);
+        for system_path in ["/proc/1", "/sys/devices"] {
+            assert_eq!(
+                linux.root_tier(Path::new("/work/alias"), Path::new(system_path), false),
+                SubtreeTier::SystemHidden,
+                "{system_path}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolved_macos_system_paths_demote_aliases_without_demoting_user_data() {
+        let mac = PriorityContext::with_policy(
+            Some(Path::new("/Users/alice")),
+            &[],
+            PlatformPolicy::MacOs,
+        );
+        for (requested, resolved, expected) in [
+            (
+                "/Users/alice/alias",
+                "/System/Library/Fonts",
+                SubtreeTier::SystemHidden,
+            ),
+            (
+                "/Users/alice/alias",
+                "/System/Volumes/Data/Library/Fonts",
+                SubtreeTier::SystemHidden,
+            ),
+            (
+                "/Users/alice/alias",
+                "/System/Volumes/Data/Users/alice/projects",
+                SubtreeTier::User,
+            ),
+            (
+                "/Users/alice/Documents",
+                "/System/Volumes/Data/Users/alice/Documents",
+                SubtreeTier::CuratedRoot,
+            ),
+            (
+                "/Users/alice/alias",
+                "/System/Volumes/Data/Users/alice/Library/Caches",
+                SubtreeTier::BlackHole,
+            ),
+            (
+                "/var/folders/fixture",
+                "/private/var/folders/fixture",
+                SubtreeTier::User,
+            ),
+            (
+                "/tmp/fixture",
+                "/System/Volumes/Data/private/tmp/fixture",
+                SubtreeTier::User,
+            ),
+            (
+                "/private/var/folders/fixture",
+                "/private/var/folders/fixture",
+                SubtreeTier::SystemHidden,
+            ),
+        ] {
+            assert_eq!(
+                mac.root_tier(Path::new(requested), Path::new(resolved), false),
+                expected,
+                "{requested} -> {resolved}"
+            );
+        }
     }
 
     #[test]
