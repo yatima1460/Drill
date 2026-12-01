@@ -7,13 +7,13 @@ use drill_core::{Entry, FileFilter, SearchQuery};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{self, TryRecvError},
-    Arc,
+    Arc, Mutex, Weak,
 };
 use std::time::{Duration, Instant};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const MAX_HITS_BYTES: usize = 64 * 1024;
-static STARTUP_ACTIVE: AtomicBool = AtomicBool::new(false);
+static ACTIVE_SEARCH: Mutex<Weak<AtomicBool>> = Mutex::new(Weak::new());
 
 enum Results {
     #[cfg(any(not(windows), test))]
@@ -21,6 +21,8 @@ enum Results {
     #[cfg(windows)]
     Windows(WindowsSearch),
     Catalog(std::vec::IntoIter<Entry>),
+    #[cfg(test)]
+    Pending,
 }
 
 impl Results {
@@ -62,29 +64,27 @@ impl Results {
             #[cfg(windows)]
             Self::Windows(search) => search.try_recv_hit().map(|(_, entry)| entry),
             Self::Catalog(entries) => entries.next().ok_or(TryRecvError::Disconnected),
+            #[cfg(test)]
+            Self::Pending => Err(TryRecvError::Empty),
         }
     }
 }
 
-struct StartupPermit;
-
-impl StartupPermit {
-    fn acquire() -> Result<Self, String> {
-        STARTUP_ACTIVE
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .map(|_| Self)
-            .map_err(|_| "The previous search is still starting.".into())
-    }
-}
-
-impl Drop for StartupPermit {
-    fn drop(&mut self) {
-        STARTUP_ACTIVE.store(false, Ordering::Release);
-    }
-}
-
-#[derive(Default)]
 struct StartupCancellation(Arc<AtomicBool>);
+
+impl StartupCancellation {
+    fn reserve(active: &Mutex<Weak<AtomicBool>>) -> Result<Self, String> {
+        // The startup and traversal workers hold this token while they can
+        // still be blocked in filesystem or catalog calls.
+        let mut active = active.lock().unwrap();
+        if active.upgrade().is_some() {
+            return Err("The previous search is still finishing.".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *active = Arc::downgrade(&cancel);
+        Ok(Self(cancel))
+    }
+}
 
 impl Drop for StartupCancellation {
     fn drop(&mut self) {
@@ -99,18 +99,20 @@ pub(super) fn run(
     deadline: Instant,
 ) -> Result<SearchResult, String> {
     let mode = request.mode;
-    run_with(request, &cancel, deadline, move |query, cancel| {
-        // A filesystem or catalog call can outlive its request. Keep repeated
-        // timeouts from starting more threads while discovery is still blocked.
-        let _permit = StartupPermit::acquire()?;
-        Results::start(query, mode, catalog, cancel)
-    })
+    run_with(
+        request,
+        &cancel,
+        deadline,
+        &ACTIVE_SEARCH,
+        move |query, cancel| Results::start(query, mode, catalog, cancel),
+    )
 }
 
 fn run_with(
     request: SearchRequest,
     cancel: &AtomicBool,
     deadline: Instant,
+    active: &Mutex<Weak<AtomicBool>>,
     start: impl FnOnce(SearchQuery, Arc<AtomicBool>) -> Result<Results, String> + Send + 'static,
 ) -> Result<SearchResult, String> {
     if cancel.load(Ordering::Relaxed) {
@@ -140,7 +142,7 @@ fn run_with(
         });
     }
 
-    let startup_cancel = StartupCancellation::default();
+    let startup_cancel = StartupCancellation::reserve(active)?;
     let worker_cancel = startup_cancel.0.clone();
     let (send, receive) = mpsc::channel();
     std::thread::Builder::new()
@@ -263,6 +265,7 @@ mod tests {
             request(query, mode, limit),
             &AtomicBool::new(false),
             Instant::now() + Duration::from_secs(5),
+            &Mutex::default(),
             move |query, cancel| {
                 Ok(Results::Walk(Search::start_filtered(
                     query,
@@ -322,6 +325,7 @@ mod tests {
             request("editor", SearchMode::Apps, 20),
             &AtomicBool::new(false),
             Instant::now() + Duration::from_secs(5),
+            &Mutex::default(),
             move |_, _| Ok(Results::Catalog(vec![hit.clone(), hit].into_iter())),
         )
         .unwrap();
@@ -350,6 +354,7 @@ mod tests {
             request("notes", SearchMode::Files, 20),
             &AtomicBool::new(false),
             Instant::now() + Duration::from_millis(500),
+            &Mutex::default(),
             move |_, cancel| Ok(blocked_startup(&cancel, blocked, done)),
         )
         .unwrap();
@@ -358,6 +363,47 @@ mod tests {
         assert!(result.hits.is_empty());
         drop(release);
         assert!(finished.recv_timeout(Duration::from_secs(1)).unwrap());
+    }
+
+    #[test]
+    fn timed_out_traversal_blocks_new_searches_until_its_worker_exits() {
+        let active = Mutex::default();
+        let cancel = AtomicBool::new(false);
+        let (release, blocked) = mpsc::channel::<()>();
+        let (done, finished) = mpsc::channel();
+        let result = run_with(
+            request("notes", SearchMode::Files, 20),
+            &cancel,
+            Instant::now() + Duration::from_millis(500),
+            &active,
+            move |_, token| {
+                std::thread::spawn(move || {
+                    let _ = blocked.recv();
+                    let cancelled = token.load(Ordering::Relaxed);
+                    drop(token);
+                    done.send(cancelled).unwrap();
+                });
+                Ok(Results::Pending)
+            },
+        )
+        .unwrap();
+        assert_eq!(result.stop, SearchStop::Timeout);
+
+        let retry = || {
+            run_with(
+                request("notes", SearchMode::Files, 20),
+                &cancel,
+                Instant::now() + Duration::from_secs(5),
+                &active,
+                |_, _| Ok(Results::Catalog(Vec::new().into_iter())),
+            )
+        };
+        assert!(
+            matches!(retry(), Err(message) if message == "The previous search is still finishing.")
+        );
+        drop(release);
+        assert!(finished.recv_timeout(Duration::from_secs(1)).unwrap());
+        assert_eq!(retry().unwrap().stop, SearchStop::Complete);
     }
 
     #[test]
@@ -370,6 +416,7 @@ mod tests {
             request("notes", SearchMode::Files, 20),
             &external_cancel,
             Instant::now() + Duration::from_secs(5),
+            &Mutex::default(),
             move |_, cancel| {
                 worker_cancel.store(true, Ordering::Relaxed);
                 Ok(blocked_startup(&cancel, blocked, done))
