@@ -18,9 +18,9 @@
 
   // Other assets stay on the release page. List each supported installer by its exact filename.
   const packages = [
-    ["Drill-macos-x86_64.dmg", "macos-x86-64", "DMG", "macOS Intel DMG"],
-    ["Drill-macos-arm64.dmg", "macos-arm64", "DMG", "macOS Apple silicon DMG"],
-    ["Drill-windows-x86_64.zip", "windows-x86-64", "ZIP", "Windows x86-64 ZIP"],
+    ["Drill-macos-x86_64.dmg", "macos-x86-64", ".dmg", "macOS Intel .dmg"],
+    ["Drill-macos-arm64.dmg", "macos-arm64", ".dmg", "macOS Apple silicon .dmg"],
+    ["Drill-windows-x86_64.zip", "windows-x86-64", ".zip", "Windows x86-64 .zip"],
     ["Drill-linux-amd64.deb", "linux-x86-64", ".deb", "Linux x86-64 .deb", "debian-logo.svg"],
     ["Drill-linux-x86_64.AppImage", "linux-x86-64", "AppImage", "Linux x86-64 AppImage", "appimage-logo.svg"],
     ["Drill-linux-x86_64.pkg.tar.zst", "linux-x86-64", ".pkg", "Linux x86-64 .pkg", "arch-linux-logo.svg"],
@@ -106,6 +106,7 @@
       currentRow.querySelector('th[scope="row"]').append(hint);
       currentRow.classList.add("download-current-row");
     }
+    document.getElementById("linux-packages").append(document.getElementById("aur-download"));
     downloadTable.hidden = false;
     fallback.hidden = true;
   }
@@ -117,6 +118,6 @@
     })
     .then(renderRelease)
     .catch(() => {
-      // The static release and feed links also work without GitHub API access.
+      // The static release, AUR and feed links work without GitHub API access.
     });
 })();

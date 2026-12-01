@@ -55,6 +55,33 @@ const partialRelease = {
   "linux-arm64": ["Drill-linux-aarch64.AppImage"],
 };
 const unknown = ["Drill-windows-arm64.zip", "Drill-linux-arm64.AppImage", "Drill-linux-arm64.deb.sha256"];
+const extensionLabels = {
+  "macos-x86-64": [".dmg", "macOS Intel"],
+  "macos-arm64": [".dmg", "macOS Apple silicon"],
+  "windows-x86-64": [".zip", "Windows x86-64"],
+};
+
+function checkAur(document, container) {
+  const links = document.querySelectorAll(`a[href="${aur}"]`);
+  assert.equal(links.length, 1);
+  const [link] = links;
+  assert.equal(container.querySelector("#aur-download"), link);
+  assert.equal(link.getAttribute("target"), "_blank");
+  assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+  assert.match(link.getAttribute("aria-label"), /opens in a new tab/);
+  assert.equal(link.querySelector("svg").getAttribute("aria-hidden"), "true");
+}
+
+function checkFallback(document) {
+  const fallback = document.querySelector("#release-fallback");
+  assert.equal(fallback.hidden, false);
+  assert.ok(fallback.querySelector(`a[href="${releases}/latest"]`));
+  assert.equal(document.querySelector("#download-table").hidden, true);
+  assert.equal(document.querySelectorAll("#download-table a").length, 0);
+  checkAur(document, fallback);
+}
+
+checkFallback(parseHTML(localFile("index.html")).document);
 
 async function renderRelease(response, navigator = { platform: "Linux", userAgent: "Linux" }) {
   const { document } = parseHTML(localFile("index.html"));
@@ -73,8 +100,6 @@ async function renderRelease(response, navigator = { platform: "Linux", userAgen
   assert.equal(requested, "https://api.github.com/repos/yatima1460/Drill/releases/latest");
   assert.equal(document.querySelector(".release-feed a").getAttribute("href"), releases + ".atom");
   assert.equal(document.querySelector("#release-date a").getAttribute("href"), releases + "/latest");
-  assert.equal(document.querySelector("#aur-download").getAttribute("href"), aur);
-  assert.equal(document.querySelector("#download-table #aur-download"), null, "AUR is architecture independent");
   checkLinks(document, "index.html");
   return document;
 }
@@ -93,15 +118,24 @@ for (const [expected, navigator, currentOs] of [
   assert.equal(table.hidden, false);
   assert.equal(document.querySelector("#release-fallback").hidden, true);
   assert.equal(document.querySelector("#release-date time").getAttribute("datetime"), "2026-11-27T13:35:51.000Z");
-  assert.deepEqual(Array.from(table.querySelectorAll('th[scope="col"]'), th => th.textContent), ["Platform", "x86-64", "ARM64"]);
+  assert.deepEqual(Array.from(table.querySelectorAll('th[scope="col"]'), th => th.textContent), ["Platform", "x86-64", "ARM64", "Packages"]);
+  const rows = table.querySelectorAll("tbody tr");
+  assert.deepEqual(Array.from(rows, row => row.children.length), [4, 4, 4]);
+  const packageCell = table.querySelector('[data-os="linux"] td:last-child');
+  checkAur(document, packageCell);
   assert.match(table.querySelector('[data-os="macos"] th').textContent, /macOS 13 or later/);
   assert.equal(table.querySelector(".download-current-row")?.getAttribute("data-os"), currentOs);
-  const actualCells = table.querySelectorAll("td .download-cell");
+  const actualCells = table.querySelectorAll("td .download-cell:not(#linux-packages)");
   assert.deepEqual(Array.from(actualCells, cell => cell.id), cells);
   for (const cell of actualCells) {
-    const links = Array.from(cell.querySelectorAll("a"), link => link.getAttribute("href"));
-    assert.deepEqual(links, (expected[cell.id] ?? []).map(name => `${releases}/download/test%2Fv1/${name}`), cell.id);
+    const links = Array.from(cell.querySelectorAll("a"));
+    assert.deepEqual(links.map(link => link.getAttribute("href")), (expected[cell.id] ?? []).map(name => `${releases}/download/test%2Fv1/${name}`), cell.id);
     if (!links.length) assert.equal(cell.textContent, "Unavailable", cell.id);
+    if (links.length && extensionLabels[cell.id]) {
+      const [extension, platform] = extensionLabels[cell.id];
+      assert.equal(links[0].textContent, extension);
+      assert.equal(links[0].getAttribute("aria-label"), `Download ${platform} ${extension} (opens in a new tab)`);
+    }
   }
 }
 
@@ -111,10 +145,5 @@ for (const response of [
   () => ({ ok: true, json: async () => ({ assets: [{ name: "Drill-linux-arm64.deb" }] }) }),
   () => ({ ok: true, json: async () => ({ tag_name: "test", assets: unknown.map(name => ({ name })) }) }),
 ]) {
-  const document = await renderRelease(response);
-  const fallback = document.querySelector("#release-fallback");
-  assert.equal(fallback.hidden, false);
-  assert.equal(fallback.getAttribute("href"), releases + "/latest");
-  assert.equal(document.querySelector("#download-table").hidden, true);
-  assert.equal(document.querySelectorAll("#download-table a").length, 0);
+  checkFallback(await renderRelease(response));
 }
