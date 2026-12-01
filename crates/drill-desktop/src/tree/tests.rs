@@ -35,6 +35,10 @@ fn snapshot(tree: &mut Tree, rows: &Rows) -> Vec<(String, DrillTreeNode)> {
         .collect()
 }
 
+fn names(nodes: &[(String, DrillTreeNode)]) -> Vec<&str> {
+    nodes.iter().map(|(name, _)| name.as_str()).collect()
+}
+
 #[test]
 fn higher_ranked_streaming_and_sort_preserve_node_and_row_identity() {
     use MatchKind::{Exact, Partial};
@@ -68,10 +72,7 @@ fn higher_ranked_streaming_and_sort_preserve_node_and_row_identity() {
     assert_ne!(rows.order_revision(), order_revision);
     let streamed = snapshot(&mut tree, &rows);
     assert_eq!(
-        streamed
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>(),
+        names(&streamed),
         ["alpha", "new.txt", "same.txt", "beta", "same.txt"]
     );
     assert_eq!(streamed[0].1.id, alpha.id);
@@ -143,13 +144,7 @@ fn ranked_suffix_keeps_the_snapshot_prefix_and_orders_the_new_nodes() {
     ]);
     assert_eq!(rows.order_revision(), order_revision);
     let streamed = snapshot(&mut tree, &rows);
-    assert_eq!(
-        streamed
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>(),
-        ["a", "one", "two", "three", "four"]
-    );
+    assert_eq!(names(&streamed), ["a", "one", "two", "three", "four"]);
     assert_eq!(streamed[0].1.id, initial[0].1.id);
     assert_eq!(streamed[1].1.id, initial[1].1.id);
 }
