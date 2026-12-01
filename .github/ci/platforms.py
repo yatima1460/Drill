@@ -79,6 +79,38 @@ def scans_source(path):
                                       ".wasm", ".exe", ".appimage", ".bin", ".jpg", ".webp"))
 
 
+def runs_windows_search(path):
+    if path.startswith((
+        ".cargo/",
+        "crates/drill-core/",
+        "crates/drill-query/",
+        "crates/drill-windows/",
+        "crates/drill-desktop/",
+        "crates/drill-icons/",
+        "tests/native_ui/fixtures/mac-bundles/",
+    )):
+        return True
+    # drill-core embeds all three root lists at compile time.
+    parent, _, name = path.rpartition("/")
+    if parent == "src/assets" and name.startswith("roots_") and name.endswith(".txt"):
+        return True
+    return path in {
+        ".github/workflows/windows-search.yml",
+        ".github/ci/windows_resource_smoke.py",
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.rs",
+        "rust-toolchain.toml",
+        "src/assets/drill.ico",
+        "src/assets/drill.rc",
+        "src/assets/drill.manifest",
+        "src/assets/exe-icon.wasm",
+        "src/assets/appimage-icon.wasm",
+        "src/assets/drill-macos.png",
+        "src/main.rs",
+    }
+
+
 def changed_paths(event):
     if event == "workflow_dispatch":
         return []
@@ -95,6 +127,7 @@ def check_outputs(paths, event):
     platforms, release = select(paths, event)
     values = {platform: platform in platforms for platform in sorted(ALL)}
     values["release"] = release
+    values["windows-search"] = event == "pull_request" and any(map(runs_windows_search, paths))
     values["duplicates"] = bool(platforms) or any(map(scans_source, paths))
     return values
 

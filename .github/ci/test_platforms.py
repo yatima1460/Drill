@@ -100,6 +100,33 @@ class PlatformRouting(unittest.TestCase):
         outputs = check_outputs(["native/macos/SearchWindow.swift", "crates/drill-icons/src/lib.rs"], "push")
         self.assertEqual({key for key, value in outputs.items() if value}, ALL | {"release", "duplicates"})
 
+    def test_windows_system_search_preserves_pr_path_selection(self):
+        for path in [
+            ".github/workflows/windows-search.yml",
+            ".github/ci/windows_resource_smoke.py",
+            ".cargo/config.toml",
+            "Cargo.lock",
+            "crates/drill-core/src/lib.rs",
+            "crates/drill-windows/README.md",
+            "tests/native_ui/fixtures/mac-bundles/example/Contents/Info.plist",
+            "src/assets/roots_mac.txt",
+            "src/assets/drill-macos.png",
+        ]:
+            with self.subTest(path=path):
+                self.assertTrue(check_outputs([path], "pull_request")["windows-search"])
+                self.assertFalse(check_outputs([path], "push")["windows-search"])
+        for path in [
+            ".github/workflows/rust.yml",
+            "native/macos/DrillApp.swift",
+            "crates/drill-gtk/src/lib.rs",
+            "crates/drill-core-example/src/lib.rs",
+            "src/assets/roots_subdir/windows.txt",
+            "src/assets/nested/roots_windows.txt",
+        ]:
+            with self.subTest(path=path):
+                self.assertFalse(check_outputs([path], "pull_request")["windows-search"])
+        self.assertFalse(check_outputs([], "workflow_dispatch")["windows-search"])
+
     def test_detector_source_runs_only_the_duplicate_check(self):
         for event in ("pull_request", "push"):
             for path in ("vendor/jscpd/rust/Cargo.lock", "vendor/jscpd/rust/crates/cpd/src/main.rs"):

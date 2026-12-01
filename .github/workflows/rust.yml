@@ -14,6 +14,7 @@ jobs:
       duplicates: ${{ steps.select.outputs.duplicates }}
       linux: ${{ steps.select.outputs.linux }}
       windows: ${{ steps.select.outputs.windows }}
+      windows-search: ${{ steps.select.outputs.windows-search }}
       macos: ${{ steps.select.outputs.macos }}
       release: ${{ steps.select.outputs.release }}
     steps:
@@ -239,11 +240,13 @@ jobs:
         run: .github/ci/ubuntu-apt-get.sh install -y --no-install-recommends wine wine64 xvfb xauth openbox
       - name: Drive the packaged Windows app under Wine
         run: scripts/test-wine-linux.sh "$RUNNER_TEMP/drill-native-window.exe" build/windows/packaged.exe
+  # Native jobs wait for the same Linux jobs and allow checks skipped by path routing.
   windows-ui:
-    needs: windows-cross
+    needs: [platforms, jscpd, linux, windows-cross, merged-main]
     if: >-
-      ${{ !cancelled() && needs.windows-cross.result != 'cancelled' &&
-          needs.windows-cross.outputs.package-id != '' }}
+      ${{ !cancelled() && needs.platforms.result == 'success' &&
+          !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+          needs.windows-cross.result == 'success' && needs.windows-cross.outputs.package-id != '' }}
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -275,10 +278,21 @@ jobs:
         run: cargo clippy --locked -p drill -p drill-core -p drill-windows -p drill-desktop --all-targets --all-features -- -D warnings -D clippy::undocumented_unsafe_blocks
       - name: Drive the MSVC-built Win32 app on native Windows
         run: ./scripts/test-native-ui-windows.ps1
+  windows-search:
+    name: Windows system search
+    needs: [platforms, jscpd, linux, windows-cross, merged-main]
+    if: >-
+      ${{ !cancelled() && needs.platforms.result == 'success' &&
+          !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+          needs.platforms.outputs.windows-search == 'true' }}
+    uses: ./.github/workflows/windows-search.yml
   macos:
     name: macOS Swift app
-    needs: platforms
-    if: needs.platforms.outputs.macos == 'true'
+    needs: [platforms, jscpd, linux, windows-cross, merged-main]
+    if: >-
+      ${{ !cancelled() && needs.platforms.result == 'success' &&
+          !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+          needs.platforms.outputs.macos == 'true' }}
     outputs:
       stage-id: ${{ steps.stage.outputs.artifact-id }}
       stage-sha256: ${{ steps.digest.outputs.sha256 }}
