@@ -77,6 +77,19 @@ The GitHub Actions environment `prod` allows only the branch `main`. Keep these 
 
 The signing job retrieves the staged disk image by artifact ID and verifies its SHA-256 digest. It signs `software.drill` with Hardened Runtime and a secure timestamp, signs the DMG, submits it to Apple and staples the accepted ticket. The publisher retrieves the validated DMG by its artifact ID. Missing credentials or failed verification block publication.
 
+### Updating the Homebrew cask
+
+Update the cask in a reviewed pull request after the signed macOS release is published. Download `Drill-macos-arm64.dmg` from that release, confirm its signature and stapled notarization ticket, and calculate its SHA-256 with `shasum -a 256`. Set the cask version to the app bundle's `CFBundleShortVersionString`, a comma, and the GitHub release tag's run ID and attempt. For example, `2.0.0,46730269355-1` points to `rust-release-46730269355-1`. Update `sha256` in the same commit. [Cask source](https://github.com/yatima1460/Drill/blob/main/Casks/drill.rb)
+
+From a checkout of the candidate commit, validate it in a test tap with the following commands.
+
+```sh
+brew tap local/drill "$PWD"
+brew trust --cask local/drill/drill
+brew audit --cask local/drill/drill
+brew fetch --cask local/drill/drill
+```
+
 The query and search core packages forbid unsafe Rust. Run `cargo test --locked -p drill-query` for pure matching and normalization tests, or `make test-core` to include traversal and result delivery. The Windows and Linux model keeps original filesystem paths alongside display strings. Its C interface bounds the lifetime of memory borrowed by Win32 and GTK. The Linux GTK and GIO adapter lives in `crates/drill-gtk`. The Wasm guests use pointers at their host boundaries. The EXE guest has no host imports. The AppImage guest imports a read-only function scoped to the selected file. CI checks for undocumented unsafe blocks in the workspace targets it builds. Focused tests cover matching, priority, overlapping roots, completion and cancellation with a full result queue. Run `make prove` and `make test-mutants` for additional checks. See [verification domains, commands and limits](verification.md).
 
 On macOS, `Run Core Tests.command` runs the query and traversal package tests. `Run UI Tests.command` runs the Swift interaction suite using AppKit windows and input events scoped to the test process. Linux CI drives the GTK window on a virtual X display.
