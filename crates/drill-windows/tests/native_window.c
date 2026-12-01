@@ -608,6 +608,18 @@ static void require_fresh_branches_open(HWND tree) {
     }
 }
 
+static LRESULT require_open_matching_folder(HWND tree) {
+    LRESULT item = message(tree, TVM_GETNEXTITEM, TVGN_ROOT, 0);
+    REQUIRE(item);
+    for (;;) {
+        REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)item, TVIS_EXPANDED) & TVIS_EXPANDED);
+        LRESULT child = message(tree, TVM_GETNEXTITEM, TVGN_CHILD, item);
+        REQUIRE(child && !message(tree, TVM_GETNEXTITEM, TVGN_NEXT, child));
+        if (!message(tree, TVM_GETNEXTITEM, TVGN_CHILD, child)) return item;
+        item = child;
+    }
+}
+
 static void test_tree_disclosure(void) {
     stage = "opening fresh branches and preserving a selected child under a matching folder";
     for (unsigned i = 0; i < ARRAYSIZE(tree_folders); ++i) {
@@ -623,6 +635,7 @@ static void test_tree_disclosure(void) {
     click(edit);
     key('A', true);
     type_text(L"view-probe-leaf");
+    expect_text(edit, L"view-probe-leaf");
     results(2);
     select_view(3);
     wait_for_focus(edit);
@@ -641,12 +654,22 @@ static void test_tree_disclosure(void) {
     REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)first_parent, TVIS_EXPANDED) & TVIS_EXPANDED);
     REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)second_parent, TVIS_EXPANDED) & TVIS_EXPANDED);
 
+    stage = "replacing the tree query with matching folder and child";
+    static const WCHAR matching_query[] = L"regex:^(Tree Branch A|view-probe-leaf-a\\.txt)$";
+    wait_for_focus(edit);
     key('A', true);
-    type_text(L"regex:^(Tree Branch A|view-probe-leaf-a\\.txt)$");
+    type_text(matching_query);
+    // Both queries return two rows. Wait for the new text and confirm the
+    // old caret and fork are gone before interpreting the new tree.
+    expect_text(edit, matching_query);
     results(2);
+    REQUIRE(!message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0));
+    LRESULT expected_folder = require_open_matching_folder(tree);
     stage = "moving to the matching tree folder";
     key(VK_DOWN, false);
     LRESULT folder = wait_tree_caret(tree, 0);
+    REQUIRE(folder == expected_folder);
+    wait_for_focus(edit);
     stage = "moving to the selected child of the matching tree folder";
     key(VK_DOWN, false);
     LRESULT child = wait_tree_caret(tree, folder);
