@@ -127,6 +127,49 @@ fn pagination_uses_one_lookahead_and_continues_the_original_session() {
 }
 
 #[test]
+fn continue_merges_an_earlier_sibling_into_the_sorted_tree() {
+    let root = test_directory::private_temp_dir();
+    for file in ["alpha.txt", "zulu.txt"] {
+        fs::write(root.path().join(file), []).unwrap();
+    }
+    let mut model = Model::with_limits(Some(root.path().to_owned()), 1, 1);
+    start(&mut model, "glob:*.txt", false);
+    assert!(settled(&mut model).can_continue);
+    let first = drill_row_id(&model, 0);
+    drill_sort(&mut model, 0);
+    if name(&model, 0) == "alpha.txt" {
+        drill_sort(&mut model, 0);
+    }
+    drill_select(&mut model, first);
+
+    let actionable = |model: &mut Model| {
+        (0..drill_tree_node_count(model))
+            .filter_map(|index| {
+                let mut node = MaybeUninit::uninit();
+                // SAFETY: drill_tree_node initializes the whole output on success.
+                let node = unsafe {
+                    assert!(drill_tree_node(model, index, node.as_mut_ptr()));
+                    node.assume_init()
+                };
+                (node.row_id != 0).then_some((node.id, node.parent_id, node.row_id, node.row_index))
+            })
+            .collect::<Vec<_>>()
+    };
+    let original = actionable(&mut model);
+    let order_revision = drill_tree_order_revision(&model);
+    drill_continue(&mut model);
+    assert_ne!(drill_tree_order_revision(&model), order_revision);
+    assert_eq!(settled(&mut model).selected_index, 1);
+    assert_eq!(drill_row_id(&model, 1), first);
+    let continued = actionable(&mut model);
+    assert_eq!(continued.len(), 2);
+    assert_eq!(continued[0].1, continued[1].1);
+    assert_eq!(continued[0].2, drill_row_id(&model, 0));
+    assert_eq!(continued[0].3, 0);
+    assert_eq!(continued[1], (original[0].0, original[0].1, first, 1));
+}
+
+#[test]
 fn page_size_one_distinguishes_an_exact_boundary_from_one_more_hit() {
     let root = test_directory::private_temp_dir();
     fs::write(root.path().join("first.txt"), []).unwrap();

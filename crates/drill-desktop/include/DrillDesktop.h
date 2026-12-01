@@ -46,10 +46,11 @@ uint64_t drill_row_id(const DrillModel *, size_t index); /* 0 if absent */
 size_t drill_row_index(const DrillModel *, uint64_t id); /* SIZE_MAX if absent */
 bool drill_row(const DrillModel *, uint64_t id, DrillRow *out);
 uint64_t drill_tree_revision(const DrillModel *); /* result changes only */
-uint64_t drill_tree_order_revision(const DrillModel *); /* explicit sort or reset */
+/* Changes when results may have been inserted or reordered before the tail. */
+uint64_t drill_tree_order_revision(const DrillModel *);
 /* Prepare the tree for the current result revision. Parents precede children
- * and siblings follow display order. Node indices are append-only until a sort
- * or query reset. Node IDs remain stable until a new query replaces the results. */
+ * and siblings follow display order. Node indices are append-only while the
+ * order revision stays constant. Node IDs stay stable until a query reset. */
 size_t drill_tree_node_count(DrillModel *);
 bool drill_tree_node(const DrillModel *, size_t index, DrillTreeNode *out);
 /* Read an actionable node in row insertion order, including a folder

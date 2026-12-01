@@ -16,6 +16,7 @@ struct Node {
     parent: Option<usize>,
     name: CString,
     row_id: u64,
+    ordered: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -58,7 +59,8 @@ impl Tree {
             self.reset();
             self.first_row_id = rows.first_id();
         }
-        for (slot, row) in rows.entries().iter().enumerate().skip(self.row_nodes.len()) {
+        let first = self.row_nodes.len();
+        for (slot, row) in rows.entries().iter().enumerate().skip(first) {
             let entry = &row.hit.entry;
             let mut index = self.path_node(&entry.path);
             if self.nodes[index].row_id != 0 {
@@ -72,6 +74,8 @@ impl Tree {
         if self.order_revision != rows.order_revision() {
             self.order_nodes(rows);
             self.order_revision = rows.order_revision();
+        } else {
+            self.append_order(&rows.displayed_slots()[first..]);
         }
         self.revision = rows.revision();
         self.order.len()
@@ -109,9 +113,27 @@ impl Tree {
             parent,
             name: text(name.to_string_lossy().into_owned()),
             row_id: 0,
+            ordered: false,
         });
-        self.order.push(index);
         index
+    }
+
+    fn append_order(&mut self, slots: &[usize]) {
+        for &slot in slots {
+            let start = self.order.len();
+            let mut next = Some(self.row_nodes[slot]);
+            while let Some(index) = next {
+                let node = &mut self.nodes[index];
+                if node.ordered {
+                    break;
+                }
+                node.ordered = true;
+                self.order.push(index);
+                next = node.parent;
+            }
+            // Only unseen ancestors belong in the suffix, with parents first.
+            self.order[start..].reverse();
+        }
     }
 
     fn order_nodes(&mut self, rows: &Rows) {
@@ -125,6 +147,7 @@ impl Tree {
             let mut index = self.row_nodes[slot];
             while !links[index].seen {
                 links[index].seen = true;
+                self.nodes[index].ordered = true;
                 let parent = self.nodes[index].parent.unwrap_or(root);
                 if let Some(previous) = links[parent].last_child.replace(index) {
                     links[previous].next_sibling = Some(index);

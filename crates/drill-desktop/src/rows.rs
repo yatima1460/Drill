@@ -288,10 +288,20 @@ impl Rows {
         }));
         let indices = first..self.entries.len();
         if let Some(sort) = self.sort {
-            let selected = self.selected.map(|i| self.order[i]);
             let mut incoming: Vec<_> = indices.collect();
             let cmp = |a: usize, b: usize| sort.compare_slots(&self.entries, a, b);
             incoming.sort_unstable_by(|&a, &b| cmp(a, b));
+            if self
+                .order
+                .last()
+                .is_none_or(|&last| !cmp(last, incoming[0]).is_gt())
+            {
+                self.order.extend(incoming);
+                return;
+            }
+
+            self.order_revision += 1;
+            let selected = self.selected.map(|i| self.order[i]);
             let mut merged = Vec::with_capacity(self.order.len() + incoming.len());
             let mut old = self.order.as_slice();
             for index in incoming {
@@ -317,15 +327,25 @@ impl Rows {
                 row.rank_index = previous_count + ranked.len();
                 ranked.push(i);
             }
-            let (range, selected) = exact_batch(self.exact_count, self.selected, exact.len());
-            self.order.splice(range.start..range.start, exact);
-            self.exact_count = range.end;
-            let (range, selected) =
-                exact_batch(self.exact_count + self.prefix_count, selected, prefix.len());
-            self.order.splice(range.start..range.start, prefix);
-            self.prefix_count += range.len();
+            if (!exact.is_empty() && self.exact_count < first)
+                || (!prefix.is_empty() && self.exact_count + self.prefix_count < first)
+            {
+                self.order_revision += 1;
+            }
+            if !exact.is_empty() {
+                let (range, selected) = exact_batch(self.exact_count, self.selected, exact.len());
+                self.order.splice(range.start..range.start, exact);
+                self.exact_count = range.end;
+                self.selected = selected;
+            }
+            if !prefix.is_empty() {
+                let start = self.exact_count + self.prefix_count;
+                let (range, selected) = exact_batch(start, self.selected, prefix.len());
+                self.order.splice(range.start..range.start, prefix);
+                self.prefix_count += range.len();
+                self.selected = selected;
+            }
             self.order.extend(partial);
-            self.selected = selected;
         }
     }
 }

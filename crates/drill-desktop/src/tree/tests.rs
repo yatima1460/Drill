@@ -36,7 +36,7 @@ fn snapshot(tree: &mut Tree, rows: &Rows) -> Vec<(String, DrillTreeNode)> {
 }
 
 #[test]
-fn streaming_keeps_node_indices_and_sort_preserves_node_and_row_identity() {
+fn higher_ranked_streaming_and_sort_preserve_node_and_row_identity() {
     use MatchKind::{Exact, Partial};
 
     let mut rows = Rows::new();
@@ -65,26 +65,27 @@ fn streaming_keeps_node_indices_and_sort_preserves_node_and_row_identity() {
         hit(Exact, "alpha/new.txt", false),
         hit(Partial, "beta", true),
     ]);
-    assert_eq!(rows.order_revision(), order_revision);
+    assert_ne!(rows.order_revision(), order_revision);
     let streamed = snapshot(&mut tree, &rows);
     assert_eq!(
         streamed
             .iter()
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>(),
-        ["beta", "same.txt", "alpha", "same.txt", "new.txt"]
+        ["alpha", "new.txt", "same.txt", "beta", "same.txt"]
     );
-    assert_eq!(streamed[2].1.id, alpha.id);
-    assert_eq!(streamed[3].1.id, alpha_file.id);
-    assert_eq!(streamed[4].1.parent_id, alpha.id);
-    let promoted = &streamed[0].1;
+    assert_eq!(streamed[0].1.id, alpha.id);
+    assert_eq!(streamed[1].1.parent_id, alpha.id);
+    assert_eq!(streamed[2].1.id, alpha_file.id);
+    let promoted = &streamed[3].1;
     assert_eq!(promoted.id, beta.id);
     assert_eq!(Some(promoted.row_id), rows.id(promoted.row_index));
     assert!(rows.get(promoted.row_id).unwrap().hit.entry.is_dir);
     assert_eq!(tree.row_node(&rows, 3).unwrap().id, promoted.id);
-    assert_eq!(streamed[1].1.id, beta_file.id);
-    assert_eq!(streamed[1].1.row_index, 1);
+    assert_eq!(streamed[4].1.id, beta_file.id);
+    assert_eq!(streamed[4].1.row_index, 1);
 
+    let order_revision = rows.order_revision();
     rows.sort(Column::Name);
     rows.sort(Column::Name);
     assert_ne!(rows.order_revision(), order_revision);
@@ -103,7 +104,7 @@ fn streaming_keeps_node_indices_and_sort_preserves_node_and_row_identity() {
 }
 
 #[test]
-fn append_after_an_explicit_sort_keeps_the_existing_snapshot_prefix() {
+fn sorted_suffix_keeps_the_snapshot_prefix_and_orders_the_new_nodes() {
     let mut rows = Rows::new();
     let mut tree = Tree::default();
     let rank = MatchKind::Partial;
@@ -111,17 +112,46 @@ fn append_after_an_explicit_sort_keeps_the_existing_snapshot_prefix() {
     rows.sort(Column::Name);
     let sorted = snapshot(&mut tree, &rows);
     assert_eq!(sorted[0].0, "a");
-    rows.append(vec![hit(rank, "a/a", false), hit(rank, "m/n", false)]);
+    let order_revision = rows.order_revision();
+    rows.append(vec![hit(rank, "m/z", false), hit(rank, "a/y", false)]);
+    assert_eq!(rows.order_revision(), order_revision);
     let streamed = snapshot(&mut tree, &rows);
     for (old, current) in sorted.iter().zip(&streamed) {
         assert_eq!(old.1.id, current.1.id);
         assert_eq!(old.1.parent_id, current.1.parent_id);
     }
-    assert_eq!(streamed[4].0, "a");
+    assert_eq!(streamed[4].0, "y");
     assert_eq!(streamed[4].1.parent_id, sorted[0].1.id);
-    assert_eq!(streamed[4].1.row_index, 0);
+    assert_eq!(streamed[4].1.row_index, 2);
     assert_eq!(streamed[5].0, "m");
     assert_eq!(streamed[6].1.parent_id, streamed[5].1.id);
+}
+
+#[test]
+fn ranked_suffix_keeps_the_snapshot_prefix_and_orders_the_new_nodes() {
+    use MatchKind::{Exact, Partial, Prefix};
+
+    let mut rows = Rows::new();
+    let mut tree = Tree::default();
+    rows.append(vec![hit(Exact, "a/one", false)]);
+    let initial = snapshot(&mut tree, &rows);
+    let order_revision = rows.order_revision();
+    rows.append(vec![
+        hit(Partial, "a/four", false),
+        hit(Prefix, "a/three", false),
+        hit(Exact, "a/two", false),
+    ]);
+    assert_eq!(rows.order_revision(), order_revision);
+    let streamed = snapshot(&mut tree, &rows);
+    assert_eq!(
+        streamed
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "one", "two", "three", "four"]
+    );
+    assert_eq!(streamed[0].1.id, initial[0].1.id);
+    assert_eq!(streamed[1].1.id, initial[1].1.id);
 }
 
 #[test]
