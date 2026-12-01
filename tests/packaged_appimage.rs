@@ -4,7 +4,7 @@
 #[ignore = "requires a packaged AppImage"]
 fn packaged_appimage_contains_drill_icon() {
     let path = std::env::var_os("DRILL_PACKAGED_APPIMAGE")
-        .unwrap_or_else(|| "dist/Drill-linux-x86_64.AppImage".into());
+        .unwrap_or_else(|| format!("dist/Drill-linux-{}.AppImage", std::env::consts::ARCH).into());
     let actual =
         drill_icons::decode(std::path::Path::new(&path), || true).expect("read packaged icon");
     let expected = image::load_from_memory(include_bytes!("../src/assets/drill.png"))
