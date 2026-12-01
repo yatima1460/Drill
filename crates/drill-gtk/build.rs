@@ -144,6 +144,7 @@ fn main() {
             "window_icons.c",
         ]);
         println!("cargo:rerun-if-changed=../drill-desktop/include/DrillDesktop.h");
+        println!("cargo:rerun-if-changed=../drill-query/ffi/DrillHighlight.h");
         for header in [
             "window_table.h",
             "window_actions.h",
