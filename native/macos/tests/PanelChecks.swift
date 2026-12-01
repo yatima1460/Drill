@@ -36,13 +36,15 @@ func exercisePanels() throws {
     try require(roundTrip == Data(rootBytes), "--root must retain non-UTF-8 path bytes")
     let suite = "drill-panel-test-\(UUID())"
     guard let defaults = UserDefaults(suiteName: suite) else { throw WindowFailure("Missing test defaults") }
+    let mcpPreferences = McpPreferences(domain: suite)
     let originalAppearance = NSApp.appearance
     defer {
         NSApp.appearance = originalAppearance
         defaults.removePersistentDomain(forName: suite)
     }
 
-    let delegate = DrillDelegate(root: nil, defaults: defaults, accessibilityEnabled: true,
+    let delegate = DrillDelegate(root: nil, defaults: defaults, mcpPreferences: mcpPreferences,
+                                 accessibilityEnabled: true,
                                  present: presentPrivateWindow)
     delegate.installMenus()
     defer { withExtendedLifetime(delegate) {} }
@@ -112,6 +114,16 @@ func exercisePanels() throws {
         }
     }
     try exercisePermissionChoices()
+
+    try require(!mcpPreferences.isEnabled(), "MCP must start disabled without a saved opt-in")
+    defaults.set(1, forKey: McpPreferences.key as String)
+    try require(!mcpPreferences.isEnabled(), "MCP must ignore a non-Boolean opt-in")
+    let ai = try openPanel("Settings", "AI…", title: "AI")
+    defer { ai.window.close() }
+    try press("Enable MCP server", in: ai)
+    try ai.wait("Enabling MCP did not persist the opt-in") { mcpPreferences.isEnabled() }
+    try press("Enable MCP server", in: ai)
+    try ai.wait("Disabling MCP did not revoke the opt-in") { !mcpPreferences.isEnabled() }
 
     let syntax = try openPanel("Help", "Syntax", title: "Search syntax")
     defer { syntax.window.close() }
