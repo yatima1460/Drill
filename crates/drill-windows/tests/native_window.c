@@ -799,6 +799,15 @@ int wmain(int argc, WCHAR **argv) {
     stage = "typing and sorting";
     search_and_sort();
     filter_and_launch();
+    if (use_msaa) {
+        stage = "keeping installed Notepad outside explicit-root Files search";
+        search_fixture(L"notepad.exe", 0);
+        stage = "keeping installed Notepad outside explicit-root Apps search";
+        choose_mode(1);
+        search_fixture(L"NOTEPAD.EXE", 0);
+        choose_mode(0);
+        results(0);
+    }
     stage = "settings and icon rendering";
     panels();
     stage = "restoring window geometry";

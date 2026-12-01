@@ -38,6 +38,8 @@ const UNIX_SYSTEM_PREFIXES: &[&str] = &[
     "System", "Library", "private", "usr", "bin", "sbin", "proc", "sys", "dev",
 ];
 
+const MACOS_DATA_VOLUME: &[&str] = &["System", "Volumes", "Data"];
+
 const BLACK_HOLE_NAMES: &[&str] = &[
     ".git",
     ".hg",
@@ -259,6 +261,31 @@ fn is_black_hole_name(name: &str) -> bool {
         .any(|entry| name.eq_ignore_ascii_case(entry))
 }
 
+fn dir_name_tier(name: &str) -> SubtreeTier {
+    if name.ends_with('~') || ends_with_ignore_ascii_case(name, ".app") {
+        return SubtreeTier::SystemHidden;
+    }
+    if is_black_hole_name(name) {
+        return SubtreeTier::BlackHole;
+    }
+    if name.starts_with('.') && name != "." && name != ".." {
+        return SubtreeTier::SystemHidden;
+    }
+    SubtreeTier::User
+}
+
+fn is_local_programs(components: &[&str]) -> bool {
+    components.len() >= 2
+        && components[0].eq_ignore_ascii_case("local")
+        && components[1].eq_ignore_ascii_case("programs")
+}
+
+fn first_appdata(components: &[&str]) -> Option<usize> {
+    components
+        .iter()
+        .position(|component| component.eq_ignore_ascii_case("appdata"))
+}
+
 fn is_windows_game_root(components: &[&str]) -> bool {
     if components.len() == 1 && starts_with_ignore_ascii_case(components[0], "ue_") {
         return true;
@@ -328,12 +355,16 @@ impl PriorityContext {
         {
             return true;
         }
-        if parsed.root == PathRoot::WindowsDrive(b'c')
-            && parsed.components.first().is_some_and(|first| {
-                first.eq_ignore_ascii_case("windows") || first.eq_ignore_ascii_case("programdata")
-            })
-        {
-            return true;
+        if let PathRoot::WindowsDrive(drive) = parsed.root {
+            if parsed.components.first().is_some_and(|first| {
+                first.eq_ignore_ascii_case("$Recycle.Bin")
+                    || first.eq_ignore_ascii_case("System Volume Information")
+                    || (drive == b'c'
+                        && (first.eq_ignore_ascii_case("windows")
+                            || first.eq_ignore_ascii_case("programdata")))
+            }) {
+                return true;
+            }
         }
         self.system_roots.iter().any(|root| {
             parsed
@@ -351,17 +382,7 @@ impl PriorityContext {
             .as_ref()
             .and_then(|home| parsed.strip_prefix(home.root, &home.components, self.platform))
             .unwrap_or(&parsed.components);
-        let Some(idx) = components
-            .iter()
-            .position(|component| component.eq_ignore_ascii_case("appdata"))
-        else {
-            return false;
-        };
-        let rest = &components[idx + 1..];
-        let is_local_programs = rest.len() >= 2
-            && rest[0].eq_ignore_ascii_case("local")
-            && rest[1].eq_ignore_ascii_case("programs");
-        !is_local_programs
+        first_appdata(components).is_some_and(|idx| !is_local_programs(&components[idx + 1..]))
     }
 
     fn is_home_library(&self, parsed: &ParsedPath<'_>) -> bool {
@@ -421,20 +442,69 @@ impl PriorityContext {
         false
     }
 
-    pub(crate) fn root_tier(&self, path: &Path, system_attribute: bool) -> SubtreeTier {
+    pub(crate) fn root_tier(
+        &self,
+        path: &Path,
+        canonical: &Path,
+        system_attribute: bool,
+    ) -> SubtreeTier {
         let text = path.to_string_lossy();
-        let parsed = parse_path_with(&text, self.platform.windows_separators());
-        let leaf = parsed.components.last().copied().unwrap_or("");
-        let effective_system_attr = system_attribute && !parsed.components.is_empty();
-        let base = self.dir_tier_parsed(&parsed, leaf, effective_system_attr);
-        if base != SubtreeTier::User {
-            return base;
+        let display = parse_path_with(&text, self.platform.windows_separators());
+        if (system_attribute && !display.components.is_empty()) || self.is_system_prefix(&display) {
+            return SubtreeTier::SystemHidden;
         }
-        if self.is_curated_root(&parsed) {
+
+        let canonical_text = canonical.to_string_lossy();
+        let mut resolved = parse_path_with(&canonical_text, self.platform.windows_separators());
+        let macos_root =
+            self.platform == PlatformPolicy::MacOs && resolved.root == PathRoot::Rooted;
+        if macos_root && resolved.components.starts_with(MACOS_DATA_VOLUME) {
+            // The Data volume also contains ordinary paths such as /Users.
+            resolved.components.drain(..MACOS_DATA_VOLUME.len());
+        }
+        // Resolving /var and /tmp inserts /private, even for ordinary search roots.
+        let macos_variable_data = macos_root
+            && matches!(
+                resolved.components.as_slice(),
+                ["private", "var" | "tmp", ..]
+            );
+        if !macos_variable_data && self.is_system_prefix(&resolved) {
+            return SubtreeTier::SystemHidden;
+        }
+        let leaf = display.components.last().copied().unwrap_or("");
+        let mut tier = dir_name_tier(leaf).max(self.resolved_root_name_tier(&resolved));
+        if self.is_home_library(&display) || self.is_home_library(&resolved) {
+            tier = tier.max(SubtreeTier::BlackHole);
+        }
+        if tier == SubtreeTier::User && self.is_curated_root(&display) {
             SubtreeTier::CuratedRoot
         } else {
-            SubtreeTier::User
+            tier
         }
+    }
+
+    fn resolved_root_name_tier(&self, parsed: &ParsedPath<'_>) -> SubtreeTier {
+        let components = self
+            .home
+            .as_ref()
+            .and_then(|home| parsed.strip_prefix(home.root, &home.components, self.platform))
+            .unwrap_or_else(|| match parsed.root {
+                PathRoot::WindowsUnc => parsed.components.get(2..).unwrap_or_default(),
+                _ => &parsed.components,
+            });
+        // Only the outer AppData that starts Local\Programs is exempt.
+        let exempt_appdata = if self.platform == PlatformPolicy::Windows {
+            first_appdata(components).filter(|&idx| is_local_programs(&components[idx + 1..]))
+        } else {
+            None
+        };
+        components
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| Some(idx) != exempt_appdata)
+            .map(|(_, name)| dir_name_tier(name))
+            .max()
+            .unwrap_or(SubtreeTier::User)
     }
 
     pub(crate) fn dir_tier(&self, path: &Path, name: &str, system_attribute: bool) -> SubtreeTier {
@@ -457,14 +527,9 @@ impl PriorityContext {
         if system_attribute || self.is_system_prefix(parsed) {
             return SubtreeTier::SystemHidden;
         }
-        if leaf.ends_with('~') || ends_with_ignore_ascii_case(leaf, ".app") {
-            return SubtreeTier::SystemHidden;
-        }
-        if is_black_hole_name(leaf) {
-            return SubtreeTier::BlackHole;
-        }
-        if leaf.starts_with('.') && leaf != "." && leaf != ".." {
-            return SubtreeTier::SystemHidden;
+        let name_tier = dir_name_tier(leaf);
+        if name_tier != SubtreeTier::User {
+            return name_tier;
         }
         if self.is_windows_appdata_black_hole(parsed) || self.is_home_library(parsed) {
             return SubtreeTier::BlackHole;
@@ -521,6 +586,11 @@ pub(crate) fn rank_dir(path: PathBuf, tier: SubtreeTier, modified: u64) -> Prior
 mod tests {
     use super::*;
 
+    fn root_tier(context: &PriorityContext, path: &str, system_attribute: bool) -> SubtreeTier {
+        let path = Path::new(path);
+        context.root_tier(path, path, system_attribute)
+    }
+
     #[test]
     fn curated_roots_beat_generic_roots_unless_demoted() {
         let mac_home = Path::new("/Users/alice");
@@ -547,7 +617,7 @@ mod tests {
             ("/", false, SubtreeTier::User),
             ("/Users/alice/Projects", false, SubtreeTier::User),
         ] {
-            assert_eq!(mac.root_tier(Path::new(path), sys_attr), expected, "{path}");
+            assert_eq!(root_tier(&mac, path, sys_attr), expected, "{path}");
         }
 
         let win_home = Path::new(r"C:\Users\alice");
@@ -562,11 +632,19 @@ mod tests {
             (r"C:\Users\alice\AppData\Roaming", SubtreeTier::BlackHole),
             (r"C:\Users\alice\AppData\Local", SubtreeTier::BlackHole),
             (r"C:\Users\alice\AppData\Local\Programs", SubtreeTier::User),
+            (
+                r"C:\Users\alice\AppData\Local\Programs\VSCode",
+                SubtreeTier::User,
+            ),
+            (
+                r"C:\Users\alice\AppData\Local\Programs\VSCode\AppData\Cache",
+                SubtreeTier::BlackHole,
+            ),
             (r"C:\", SubtreeTier::User),
             (r"C:\Windows", SubtreeTier::SystemHidden),
             (r"C:\ProgramData", SubtreeTier::SystemHidden),
         ] {
-            assert_eq!(win.root_tier(Path::new(path), false), expected, "{path}");
+            assert_eq!(root_tier(&win, path, false), expected, "{path}");
         }
     }
 
@@ -577,15 +655,15 @@ mod tests {
             &[],
             PlatformPolicy::MacOs,
         );
-        assert_eq!(ctx.root_tier(Path::new("."), false), SubtreeTier::User);
-        assert_eq!(ctx.root_tier(Path::new(".."), false), SubtreeTier::User);
+        assert_eq!(root_tier(&ctx, ".", false), SubtreeTier::User);
+        assert_eq!(root_tier(&ctx, "..", false), SubtreeTier::User);
         assert_eq!(ctx.dir_tier(Path::new("."), ".", false), SubtreeTier::User);
         assert_eq!(
             ctx.dir_tier(Path::new(".."), "..", false),
             SubtreeTier::User
         );
         assert_eq!(
-            ctx.root_tier(Path::new("/Users/alice/Desktop/."), false),
+            root_tier(&ctx, "/Users/alice/Desktop/.", false),
             SubtreeTier::CuratedRoot
         );
     }
@@ -602,11 +680,11 @@ mod tests {
             SubtreeTier::SystemHidden
         );
         assert_eq!(
-            win.root_tier(Path::new(r"\\?\UNC\server\share"), false),
+            root_tier(&win, r"\\?\UNC\server\share", false),
             SubtreeTier::User
         );
         assert_eq!(
-            win.root_tier(Path::new(r"/home/user\Desktop"), false),
+            root_tier(&win, r"/home/user\Desktop", false),
             SubtreeTier::CuratedRoot
         );
         let win_c = PriorityContext::with_policy(
@@ -615,7 +693,7 @@ mod tests {
             PlatformPolicy::Windows,
         );
         assert_eq!(
-            win_c.root_tier(Path::new(r"\\?\C:\Users\alice\Desktop"), false),
+            root_tier(&win_c, r"\\?\C:\Users\alice\Desktop", false),
             SubtreeTier::CuratedRoot
         );
     }
@@ -673,7 +751,7 @@ mod tests {
         let mac = PriorityContext::with_policy(Some(home), &[], PlatformPolicy::MacOs);
 
         // CuratedRoot propagates through visible user folders until a demoted boundary.
-        let desktop = mac.root_tier(Path::new("/Users/alice/Desktop"), false);
+        let desktop = root_tier(&mac, "/Users/alice/Desktop", false);
         assert_eq!(desktop, SubtreeTier::CuratedRoot);
         let project = mac.child_tier(
             desktop,
@@ -731,6 +809,41 @@ mod tests {
                 assert_eq!(tier, *expected_tier, "{}", path.display());
             }
         }
+    }
+
+    #[test]
+    fn roots_inside_demoted_subtrees_keep_their_ancestor_tier() {
+        let mac = PriorityContext::with_policy(
+            Some(Path::new("/Users/alice")),
+            &[],
+            PlatformPolicy::MacOs,
+        );
+        for (path, expected) in [
+            ("/Users/alice/repo/.git/objects", SubtreeTier::BlackHole),
+            (
+                "/Users/alice/node_modules/chalk/src",
+                SubtreeTier::BlackHole,
+            ),
+            ("/Users/alice/.hidden/.git", SubtreeTier::SystemHidden),
+            (
+                "/Applications/Foo.app/Contents/Resources",
+                SubtreeTier::SystemHidden,
+            ),
+            ("/.Spotlight-V100/Store-V2", SubtreeTier::SystemHidden),
+            ("/Users/alice/Desktop", SubtreeTier::CuratedRoot),
+            ("/Users/alice/Desktop/project", SubtreeTier::User),
+            ("/Users/alice/node_modules-backup/src", SubtreeTier::User),
+        ] {
+            assert_eq!(root_tier(&mac, path, false), expected, "{path}");
+        }
+        assert_eq!(
+            mac.root_tier(
+                Path::new("."),
+                Path::new("/Users/alice/repo/.git/objects"),
+                false,
+            ),
+            SubtreeTier::BlackHole
+        );
     }
 
     #[test]
@@ -825,17 +938,115 @@ mod tests {
     }
 
     #[test]
+    fn windows_drive_maintenance_subtrees_are_system_without_an_attribute() {
+        let win = PriorityContext::with_policy(None, &[], PlatformPolicy::Windows);
+        for (path, expected) in [
+            (r"D:\$RECYCLE.BIN", SubtreeTier::SystemHidden),
+            (r"D:\$Recycle.Bin\SID", SubtreeTier::SystemHidden),
+            (
+                r"\\?\E:\System Volume Information",
+                SubtreeTier::SystemHidden,
+            ),
+            (
+                r"E:\System Volume Information\Index",
+                SubtreeTier::SystemHidden,
+            ),
+            (r"E:\Projects\$Recycle.Bin\SID", SubtreeTier::User),
+            (r"E:\Projects\System Volume Information", SubtreeTier::User),
+            (r"E:\System Volume Information Backup", SubtreeTier::User),
+            (r"\\server\share\$Recycle.Bin\SID", SubtreeTier::User),
+        ] {
+            assert_eq!(root_tier(&win, path, false), expected, "{path}");
+            assert_eq!(win.dir_tier(Path::new(path), "", false), expected, "{path}");
+        }
+        assert_eq!(
+            win.root_tier(
+                Path::new(r"E:\Projects\Index"),
+                Path::new(r"E:\System Volume Information\Index"),
+                false,
+            ),
+            SubtreeTier::SystemHidden
+        );
+    }
+
+    #[test]
+    fn resolved_linux_system_paths_demote_aliases() {
+        let linux = PriorityContext::with_policy(None, &[], PlatformPolicy::Linux);
+        for system_path in ["/proc/1", "/sys/devices"] {
+            assert_eq!(
+                linux.root_tier(Path::new("/work/alias"), Path::new(system_path), false),
+                SubtreeTier::SystemHidden,
+                "{system_path}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolved_macos_system_paths_demote_aliases_without_demoting_user_data() {
+        let mac = PriorityContext::with_policy(
+            Some(Path::new("/Users/alice")),
+            &[],
+            PlatformPolicy::MacOs,
+        );
+        for (requested, resolved, expected) in [
+            (
+                "/Users/alice/alias",
+                "/System/Library/Fonts",
+                SubtreeTier::SystemHidden,
+            ),
+            (
+                "/Users/alice/alias",
+                "/System/Volumes/Data/Library/Fonts",
+                SubtreeTier::SystemHidden,
+            ),
+            (
+                "/Users/alice/alias",
+                "/System/Volumes/Data/Users/alice/projects",
+                SubtreeTier::User,
+            ),
+            (
+                "/Users/alice/Documents",
+                "/System/Volumes/Data/Users/alice/Documents",
+                SubtreeTier::CuratedRoot,
+            ),
+            (
+                "/Users/alice/alias",
+                "/System/Volumes/Data/Users/alice/Library/Caches",
+                SubtreeTier::BlackHole,
+            ),
+            (
+                "/var/folders/fixture",
+                "/private/var/folders/fixture",
+                SubtreeTier::User,
+            ),
+            (
+                "/tmp/fixture",
+                "/System/Volumes/Data/private/tmp/fixture",
+                SubtreeTier::User,
+            ),
+            (
+                "/private/var/folders/fixture",
+                "/private/var/folders/fixture",
+                SubtreeTier::SystemHidden,
+            ),
+        ] {
+            assert_eq!(
+                mac.root_tier(Path::new(requested), Path::new(resolved), false),
+                expected,
+                "{requested} -> {resolved}"
+            );
+        }
+    }
+
+    #[test]
     fn bare_volume_roots_ignore_system_attribute_and_utf8_verbatim_paths_do_not_panic() {
         let win = PriorityContext::with_policy(
             Some(Path::new(r"C:\Users\alice")),
             &[],
             PlatformPolicy::Windows,
         );
-        assert_eq!(win.root_tier(Path::new(r"D:\"), true), SubtreeTier::User);
-        assert_eq!(
-            win.root_tier(Path::new(r"\\?\D:\"), true),
-            SubtreeTier::User
-        );
+        assert_eq!(root_tier(&win, r"D:\", true), SubtreeTier::User);
+        assert_eq!(root_tier(&win, r"\\?\D:\", true), SubtreeTier::User);
         assert_eq!(
             win.dir_tier(Path::new(r"\\?\éé\dir"), "dir", false),
             SubtreeTier::User
@@ -850,9 +1061,9 @@ mod tests {
             &[],
             PlatformPolicy::MacOs,
         );
-        assert_eq!(mac.root_tier(Path::new("/"), true), SubtreeTier::User);
+        assert_eq!(root_tier(&mac, "/", true), SubtreeTier::User);
         assert_eq!(
-            mac.root_tier(Path::new("/Users/alice/Desktop"), true),
+            root_tier(&mac, "/Users/alice/Desktop", true),
             SubtreeTier::SystemHidden
         );
     }
@@ -862,8 +1073,9 @@ mod tests {
         let home = Path::new(r"C:\Users\runner\AppData\Local\Temp\fixture");
         let win = PriorityContext::with_policy(Some(home), &[], PlatformPolicy::Windows);
         assert_eq!(
-            win.root_tier(
-                Path::new(r"C:\Users\runner\AppData\Local\Temp\fixture\Desktop"),
+            root_tier(
+                &win,
+                r"C:\Users\runner\AppData\Local\Temp\fixture\Desktop",
                 false
             ),
             SubtreeTier::CuratedRoot

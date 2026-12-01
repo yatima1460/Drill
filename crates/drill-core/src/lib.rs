@@ -966,7 +966,7 @@ impl Search {
             let metadata_path = &path;
             let (system_attribute, modified) =
                 dir_metadata(fs::metadata(metadata_path).ok().as_ref());
-            let tier = priority_context.root_tier(&path, system_attribute);
+            let tier = priority_context.root_tier(&path, &canonical, system_attribute);
             let queued = QueuedDir::new(priority::rank_dir(path, tier, modified), canonical)
                 .with_discovery_hint(discovery_hints.as_deref());
             #[cfg(target_os = "macos")]
@@ -1572,7 +1572,7 @@ mod tests {
             &[],
             priority::PlatformPolicy::Linux,
         );
-        let curated_tier = ctx.root_tier(desktop, false);
+        let curated_tier = ctx.root_tier(desktop, desktop, false);
         let visible_tier = ctx.dir_tier(vacanze, "2026_vacanze", false);
         let black_hole_tier = ctx.dir_tier(node_modules, "node_modules", false);
         let hidden_tier = ctx.dir_tier(hidden_dir, ".zzzzqxyz", false);
@@ -1588,6 +1588,27 @@ mod tests {
         assert!(curated > visible);
         assert!(visible > black_hole);
         assert!(black_hole > hidden);
+    }
+
+    fn collect_priority_fixture_names(root: &Path, search_roots: &[&str]) -> Vec<String> {
+        let ctx = Arc::new(priority::PriorityContext::with_policy(
+            Some(root),
+            &[],
+            priority::PlatformPolicy::current(),
+        ));
+        collect_names(&Search::start_with_config(
+            SearchQuery::parse("needle"),
+            search_roots.iter().map(|path| root.join(path)).collect(),
+            Arc::new(AtomicBool::new(false)),
+            FileFilter::All,
+            None,
+            SearchConfig {
+                priority_context: ctx,
+                worker_count: 1,
+                is_external_mount: mount::is_external_mount,
+                ..SearchConfig::from_env()
+            },
+        ))
     }
 
     #[test]
@@ -1611,24 +1632,7 @@ mod tests {
         ] {
             fs::write(root.join(file), "x").unwrap();
         }
-        let ctx = Arc::new(priority::PriorityContext::with_policy(
-            Some(root),
-            &[],
-            priority::PlatformPolicy::current(),
-        ));
-        let names = collect_names(&Search::start_with_config(
-            SearchQuery::parse("needle"),
-            vec![root.join("Desktop"), root.join("projects")],
-            Arc::new(AtomicBool::new(false)),
-            FileFilter::All,
-            None,
-            SearchConfig {
-                priority_context: ctx,
-                worker_count: 1,
-                is_external_mount: mount::is_external_mount,
-                ..SearchConfig::from_env()
-            },
-        ));
+        let names = collect_priority_fixture_names(root, &["Desktop", "projects"]);
         assert_eq!(
             names,
             vec![
@@ -1637,6 +1641,63 @@ mod tests {
                 "needle-target.txt",
                 "needle-blackhole.txt",
                 "needle-hidden.txt",
+            ]
+        );
+    }
+
+    #[test]
+    fn parent_components_can_leave_a_demoted_tree_before_the_search_root() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        fs::create_dir(root.join("node_modules")).unwrap();
+        for file in [
+            "Documents/needle-documents.txt",
+            "projects/work/shared/notes/needle-projects.txt",
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x").unwrap();
+        }
+        let names = collect_priority_fixture_names(
+            root,
+            &["projects/work/shared/notes", "node_modules/../Documents"],
+        );
+        assert_eq!(names, ["needle-documents.txt", "needle-projects.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_roots_respect_resolved_demotion_and_display_spelled_curation() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        for file in [
+            "node_modules/needle-tooling.txt",
+            "node_modules/dependency/needle-dependency.txt",
+            "projects/visible/needle-projects.txt",
+            "personal/needle-curated.txt",
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x").unwrap();
+        }
+        for (target, link) in [
+            ("node_modules", "tooling"),
+            ("node_modules/dependency", "dependency"),
+            ("personal", "Desktop"),
+        ] {
+            std::os::unix::fs::symlink(target, root.join(link)).unwrap();
+        }
+        let names = collect_priority_fixture_names(
+            root,
+            &["dependency", "projects/visible", "Desktop", "tooling"],
+        );
+        assert_eq!(
+            names,
+            [
+                "needle-curated.txt",
+                "needle-projects.txt",
+                "needle-tooling.txt",
+                "needle-dependency.txt",
             ]
         );
     }
