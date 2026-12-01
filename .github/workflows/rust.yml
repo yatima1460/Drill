@@ -1,4 +1,4 @@
-name: Source checks
+name: Build and release
 on:
   push:
     branches: [main]
