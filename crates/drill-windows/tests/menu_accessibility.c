@@ -12,6 +12,33 @@
 
 static const WCHAR *const titles[] = { L"File", L"Edit", L"View", L"Search", L"Settings", L"Help" };
 
+static UINT menu_position(const WCHAR *title) {
+    for (UINT i = 0; i < ARRAYSIZE(titles); ++i) {
+        if (wcscmp(titles[i], title) == 0) return i;
+    }
+    assert(!"Unknown fixture menu title");
+    return (UINT)-1;
+}
+
+static void check_view_choices(HWND window, enum DrillMenuCommand checked) {
+    static const WCHAR *const labels[] = {L"&Table", L"&Grid", L"&List", L"T&ree"};
+    HMENU view = GetSubMenu(GetMenu(window), (int)menu_position(L"View"));
+    assert(view && GetMenuItemCount(view) == ARRAYSIZE(labels));
+    for (UINT i = 0; i < ARRAYSIZE(labels); ++i) {
+        WCHAR label[16] = {0};
+        MENUITEMINFOW item = {0};
+        item.cbSize = sizeof(item);
+        item.fMask = MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_STRING;
+        item.dwTypeData = label;
+        item.cch = ARRAYSIZE(label);
+        assert(GetMenuItemInfoW(view, i, TRUE, &item));
+        assert(wcscmp(label, labels[i]) == 0 && item.wID == FIRST_DRILL_COMMAND + MENU_TABLE + i);
+        bool selected = i == (UINT)(checked - MENU_TABLE);
+        assert(((item.fState & MFS_CHECKED) != 0) == selected);
+        if (selected) assert(item.fType & MFT_RADIOCHECK);
+    }
+}
+
 static void unused_command(const void *context, uint8_t command) {
     (void)context;
     (void)command;
@@ -212,6 +239,12 @@ int main(int argc, char **argv) {
     }
     void *menu = drill_windows_menu_install(window, unused_command, NULL);
     assert(menu && DrawMenuBar(window));
+    check_view_choices(window, MENU_TABLE);
+    for (enum DrillMenuCommand view = MENU_GRID; view <= MENU_TREE; ++view) {
+        drill_windows_menu_set_view(menu, view);
+        check_view_choices(window, view);
+    }
+    drill_windows_menu_set_view(menu, MENU_TABLE);
     HIGHCONTRASTW contrast = {0};
     contrast.cbSize = sizeof(contrast);
     assert(SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0));
@@ -228,10 +261,11 @@ int main(int argc, char **argv) {
         }
         if (dark && can_draw_dark) {
             LPARAM bar = (LPARAM)GetMenu(window);
-            assert(SendMessageW(window, WM_MENUCHAR, 'H', bar) == MAKELRESULT(4, MNC_EXECUTE));
-            assert(SendMessageW(window, WM_MENUCHAR, 's', bar) == MAKELRESULT(2, MNC_SELECT));
+            assert(SendMessageW(window, WM_MENUCHAR, 'H', bar) == MAKELRESULT(menu_position(L"Help"), MNC_EXECUTE));
+            assert(SendMessageW(window, WM_MENUCHAR, 'V', bar) == MAKELRESULT(menu_position(L"View"), MNC_EXECUTE));
+            assert(SendMessageW(window, WM_MENUCHAR, 's', bar) == MAKELRESULT(menu_position(L"Search"), MNC_SELECT));
             drill_windows_menu_set_enabled(menu, false, false);
-            assert(SendMessageW(window, WM_MENUCHAR, 'S', bar) == MAKELRESULT(2, MNC_EXECUTE));
+            assert(SendMessageW(window, WM_MENUCHAR, 'S', bar) == MAKELRESULT(menu_position(L"Search"), MNC_EXECUTE));
         }
     }
     drill_windows_menu_remove(menu);
