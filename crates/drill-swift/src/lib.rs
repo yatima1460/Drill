@@ -4,7 +4,7 @@
 
 mod icons;
 
-use drill_core::{default_roots_with_cancel, Entry, FileFilter, MatchKind, Search, SearchQuery};
+use drill_core::{Entry, FileFilter, MatchKind, Search, SearchQuery};
 use std::ffi::{c_char, c_void, CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -84,17 +84,20 @@ fn start(
     if query.is_empty() && !(apps && text.trim().is_empty()) {
         return Ok(None);
     }
-    let mut roots = match root {
-        Some(root) => vec![root],
-        None => default_roots_with_cancel(&cancel),
-    };
-    roots.extend(additional);
     let filter = if apps {
         FileFilter::MacBundles
     } else {
         FileFilter::All
     };
-    Ok(Some(Search::start_filtered(query, roots, cancel, filter)))
+    let search = match root {
+        Some(root) => {
+            let mut roots = vec![root];
+            roots.extend(additional);
+            Search::start_filtered(query, roots, cancel, filter)
+        }
+        None => Search::start_default_filtered(query, additional, cancel, filter),
+    };
+    Ok(Some(search))
 }
 
 /// Starts a search. Query parsing, root discovery and traversal run on workers.
