@@ -646,7 +646,7 @@ impl Search {
                 break;
             }
             let (system_attribute, modified) = dir_metadata(fs::metadata(&path).ok().as_ref());
-            let tier = priority_context.root_tier(&path, system_attribute);
+            let tier = priority_context.root_tier(&path, &canonical, system_attribute);
             let queued = QueuedDir::new(priority::rank_dir(path, tier, modified), canonical);
             if is_external {
                 external_queue.push(queued);
@@ -877,7 +877,7 @@ mod tests {
             &[],
             priority::PlatformPolicy::Linux,
         );
-        let curated_tier = ctx.root_tier(desktop, false);
+        let curated_tier = ctx.root_tier(desktop, desktop, false);
         let visible_tier = ctx.dir_tier(vacanze, "2026_vacanze", false);
         let black_hole_tier = ctx.dir_tier(node_modules, "node_modules", false);
         let hidden_tier = ctx.dir_tier(hidden_dir, ".zzzzqxyz", false);
@@ -941,6 +941,98 @@ mod tests {
                 "needle-target.txt",
                 "needle-blackhole.txt",
                 "needle-hidden.txt",
+            ]
+        );
+    }
+
+    #[test]
+    fn parent_components_can_leave_a_demoted_tree_before_the_search_root() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        fs::create_dir(root.join("node_modules")).unwrap();
+        for file in [
+            "Documents/needle-documents.txt",
+            "projects/work/shared/notes/needle-projects.txt",
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x").unwrap();
+        }
+        let search = Search::start_with_config(
+            SearchQuery::parse("needle"),
+            vec![
+                root.join("projects/work/shared/notes"),
+                root.join("node_modules/../Documents"),
+            ],
+            Arc::new(AtomicBool::new(false)),
+            FileFilter::All,
+            None,
+            SearchConfig {
+                priority_context: Arc::new(priority::PriorityContext::with_policy(
+                    Some(root),
+                    &[],
+                    priority::PlatformPolicy::current(),
+                )),
+                worker_count: 1,
+                is_external_mount: mount::is_external_mount,
+            },
+        );
+        assert_eq!(
+            collect_names(&search),
+            ["needle-documents.txt", "needle-projects.txt"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_roots_respect_resolved_demotion_and_display_spelled_curation() {
+        let directory = private_temp_dir();
+        let root = directory.path();
+        for file in [
+            "node_modules/needle-tooling.txt",
+            "node_modules/dependency/needle-dependency.txt",
+            "projects/visible/needle-projects.txt",
+            "personal/needle-curated.txt",
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x").unwrap();
+        }
+        for (target, link) in [
+            ("node_modules", "tooling"),
+            ("node_modules/dependency", "dependency"),
+            ("personal", "Desktop"),
+        ] {
+            std::os::unix::fs::symlink(target, root.join(link)).unwrap();
+        }
+        let search = Search::start_with_config(
+            SearchQuery::parse("needle"),
+            vec![
+                root.join("dependency"),
+                root.join("projects/visible"),
+                root.join("Desktop"),
+                root.join("tooling"),
+            ],
+            Arc::new(AtomicBool::new(false)),
+            FileFilter::All,
+            None,
+            SearchConfig {
+                priority_context: Arc::new(priority::PriorityContext::with_policy(
+                    Some(root),
+                    &[],
+                    priority::PlatformPolicy::current(),
+                )),
+                worker_count: 1,
+                is_external_mount: mount::is_external_mount,
+            },
+        );
+        assert_eq!(
+            collect_names(&search),
+            [
+                "needle-curated.txt",
+                "needle-projects.txt",
+                "needle-tooling.txt",
+                "needle-dependency.txt",
             ]
         );
     }
