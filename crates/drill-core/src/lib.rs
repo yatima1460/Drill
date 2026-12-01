@@ -1010,7 +1010,11 @@ impl Search {
             let discovery_sample = discovery_sample.clone();
             let discovery_hints = discovery_hints.clone();
             let priority_context = priority_context.clone();
+            let startup_lifetime = startup_cancel.clone();
             workers.push(thread::spawn(move || {
+                // A caller can use the startup token to track when detached
+                // workers have finished, even after it has dropped Search.
+                let _startup_lifetime = startup_lifetime;
                 let ctx = ScanContext {
                     query: &query,
                     filter,
@@ -1775,6 +1779,57 @@ mod tests {
                 ..SearchConfig::from_env()
             },
         )
+    }
+
+    #[test]
+    fn detached_scan_worker_retains_its_startup_token_while_blocked() {
+        use std::time::Duration;
+
+        const WAIT: Duration = Duration::from_secs(5);
+        const CHILD: &str = "stall-in-lookup";
+        type ScanGate = (mpsc::Sender<()>, mpsc::Receiver<()>);
+        static GATE: Mutex<Option<ScanGate>> = Mutex::new(None);
+
+        fn check_mount(path: &Path) -> bool {
+            if path.ends_with(CHILD) {
+                let (entered, blocked) = GATE.lock().unwrap().take().unwrap();
+                entered.send(()).unwrap();
+                let _ = blocked.recv();
+            }
+            false
+        }
+
+        let directory = private_temp_dir();
+        fs::create_dir(directory.path().join(CHILD)).unwrap();
+        let (entered, waiting) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        *GATE.lock().unwrap() = Some((entered, blocked));
+        let token = Arc::new(AtomicBool::new(false));
+        let lifetime = Arc::downgrade(&token);
+        let mut search = Search::start_with_config(
+            SearchQuery::parse("no-match"),
+            vec![directory.path().to_path_buf()],
+            token,
+            FileFilter::All,
+            None,
+            SearchConfig {
+                worker_count: 1,
+                is_external_mount: check_mount,
+                ..SearchConfig::from_env()
+            },
+        );
+        waiting.recv_timeout(WAIT).unwrap();
+        let (_, unused) = mpsc::sync_channel(0);
+        let results = std::mem::replace(&mut search.receiver, unused);
+        drop(search);
+        assert!(lifetime.upgrade().is_some());
+
+        drop(release);
+        assert!(matches!(
+            results.recv_timeout(WAIT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+        assert!(lifetime.upgrade().is_none());
     }
 
     #[test]

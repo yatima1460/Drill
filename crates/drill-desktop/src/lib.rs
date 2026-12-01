@@ -30,6 +30,21 @@ type DrillPathChar = u16;
 #[cfg(unix)]
 type DrillPathChar = c_char;
 
+#[cfg(target_os = "linux")]
+pub use drill_gtk::mcp_enabled;
+#[cfg(windows)]
+pub use drill_windows::mcp_enabled;
+
+#[cfg(target_os = "linux")]
+pub fn mcp_app_entries(
+    query: &drill_core::SearchQuery,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Vec<drill_core::Entry> {
+    let mut hits = linux_apps::Catalog::load().search(query, cancel);
+    hits.sort_by_key(|hit| hit.rank);
+    hits.into_iter().map(|hit| hit.entry).collect()
+}
+
 #[repr(C)]
 struct DrillState {
     revision: u64,

@@ -1,4 +1,5 @@
 #include "window_actions.h"
+#include "ai_settings.h"
 #include "window_icons.h"
 #include "window_panels.h"
 #include "window_search_settings.h"
@@ -17,6 +18,7 @@ struct DrillGtkActions {
     DrillModel *model;
     DrillGtkPanels *panels;
     DrillGtkSearchSettings *search_settings;
+    GtkWidget *ai_settings;
     uint64_t selection;
     void (*view_changed)(void *, DrillGtkViewMode);
     void (*display_changed)(void *);
@@ -28,6 +30,47 @@ static void show_error(GtkWindow *window, const char *message) {
                                                GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s", message);
     g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
     gtk_widget_show(dialog);
+}
+
+static void changed_mcp_enabled(GtkToggleButton *toggle, GtkWindow *dialog) {
+    g_autoptr(GError) error = NULL;
+    if (drill_gtk_set_mcp_enabled(gtk_toggle_button_get_active(toggle), &error))
+        return;
+
+    g_signal_handlers_block_by_func(toggle, G_CALLBACK(changed_mcp_enabled), dialog);
+    gtk_toggle_button_set_active(toggle, drill_gtk_mcp_enabled());
+    g_signal_handlers_unblock_by_func(toggle, G_CALLBACK(changed_mcp_enabled), dialog);
+    g_autofree char *message = g_strdup_printf("Could not save the MCP server setting.\n%s", error->message);
+    show_error(dialog, message);
+}
+
+static void show_ai_settings(DrillGtkActions *actions) {
+    if (actions->ai_settings) {
+        gtk_window_present(GTK_WINDOW(actions->ai_settings));
+        return;
+    }
+
+    GtkWidget *dialog = actions->ai_settings =
+        gtk_dialog_new_with_buttons("AI", actions->window, GTK_DIALOG_DESTROY_WITH_PARENT,
+                                    "_Close", GTK_RESPONSE_CLOSE, NULL);
+    g_signal_connect(dialog, "destroy", G_CALLBACK(gtk_widget_destroyed), &actions->ai_settings);
+    g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
+    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    gtk_container_set_border_width(GTK_CONTAINER(content), 16);
+    gtk_box_set_spacing(GTK_BOX(content), 8);
+
+    GtkWidget *toggle = gtk_check_button_new_with_mnemonic("_Enable MCP server");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(toggle), drill_gtk_mcp_enabled());
+    g_signal_connect(toggle, "toggled", G_CALLBACK(changed_mcp_enabled), dialog);
+    gtk_box_pack_start(GTK_BOX(content), toggle, FALSE, FALSE, 0);
+
+    GtkWidget *description = gtk_label_new(
+        "Let local MCP clients search file and app names and paths by launching Drill with --mcp.");
+    gtk_label_set_line_wrap(GTK_LABEL(description), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(description), 48);
+    gtk_label_set_xalign(GTK_LABEL(description), 0);
+    gtk_box_pack_start(GTK_BOX(content), description, FALSE, FALSE, 0);
+    gtk_widget_show_all(dialog);
 }
 
 /* Association and terminal handlers may outlive the search window. */
@@ -284,7 +327,7 @@ void drill_gtk_actions_popup(DrillGtkActions *actions, const DrillRow *row, GdkE
 
 enum Command {
     OPEN_SELECTED, CLOSE, UNDO, REDO, CUT, COPY, PASTE, SELECT_ALL,
-    FIND, STOP, CONTINUE_SEARCH, INTERFACE, SEARCH_SETTINGS, SYNTAX, ABOUT
+    FIND, STOP, CONTINUE_SEARCH, INTERFACE, SEARCH_SETTINGS, AI_SETTINGS, SYNTAX, ABOUT
 };
 
 static void history_buttons(DrillGtkActions *actions) {
@@ -351,6 +394,7 @@ static void menu_command(GtkWidget *item, DrillGtkActions *actions) {
     case CONTINUE_SEARCH: drill_continue(actions->model); break;
     case INTERFACE: drill_gtk_show_interface(actions->panels); break;
     case SEARCH_SETTINGS: drill_gtk_show_search_settings(actions->search_settings); break;
+    case AI_SETTINGS: show_ai_settings(actions); break;
     case SYNTAX: drill_gtk_show_syntax(actions->panels); break;
     case ABOUT:
         gtk_show_about_dialog(actions->window, "program-name", "Drill", "logo-icon-name", "drill", NULL);
@@ -421,6 +465,7 @@ static void build_menus(DrillGtkActions *actions) {
     GtkWidget *settings = submenu(actions, "Se_ttings");
     command_item(actions, settings, "_Interface…", INTERFACE, "<Primary>comma");
     command_item(actions, settings, "_Search…", SEARCH_SETTINGS, NULL);
+    command_item(actions, settings, "_AI…", AI_SETTINGS, NULL);
     GtkWidget *help = submenu(actions, "_Help");
     command_item(actions, help, "_Syntax", SYNTAX, "F1");
     command_item(actions, help, "_About Drill", ABOUT, NULL);

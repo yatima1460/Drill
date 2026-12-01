@@ -2,6 +2,7 @@ use std::{env, ffi::OsString, fs, path::PathBuf, process::Command};
 
 const PACKAGES: &[&str] = &["gtk+-3.0", "gio-unix-2.0"];
 const SOURCES: &[&str] = &[
+    "ai_settings.c",
     "linux_app_catalog.c",
     "desktop_theme.c",
     "desktop_theme_test.c",
@@ -134,6 +135,7 @@ fn main() {
     let mut objects = Vec::new();
 
     let mut sources = SOURCES.to_vec();
+    println!("cargo:rerun-if-changed=src/ai_settings.h");
     if env::var_os("CARGO_FEATURE_DESKTOP").is_some() {
         sources.extend([
             "window.c",

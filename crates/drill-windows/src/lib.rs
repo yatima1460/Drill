@@ -16,6 +16,20 @@ mod file_icon;
 #[cfg(feature = "shell-icons")]
 pub use file_icon::{file_icon, FileIcon};
 
+#[cfg(feature = "desktop")]
+#[allow(unsafe_code)]
+unsafe extern "C" {
+    fn drill_windows_mcp_enabled() -> bool;
+}
+
+/// Read the per-user MCP opt-in without initializing the desktop.
+#[cfg(feature = "desktop")]
+#[allow(unsafe_code)]
+pub fn mcp_enabled() -> bool {
+    // SAFETY: The native getter reads the registry and needs no caller state.
+    unsafe { drill_windows_mcp_enabled() }
+}
+
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
 use std::os::windows::ffi::OsStrExt;

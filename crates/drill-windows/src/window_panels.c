@@ -11,7 +11,8 @@ enum {
     PANEL_AUTO = 6101, PANEL_LIGHT, PANEL_DARK, PANEL_EXE, PANEL_APPIMAGE,
     PANEL_SYNTAX, PANEL_DETAILS, PANEL_GLOB_LINK, PANEL_REGEX_LINK,
     PANEL_APPEARANCE_LABEL, PANEL_ICONS_LABEL, PANEL_HIGHLIGHT, PANEL_MONOSPACE, PANEL_DISPLAY_LABEL,
-    PANEL_PAGE_ENABLED = 6120, PANEL_PAGE_SIZE_LABEL, PANEL_PAGE_SIZE
+    PANEL_PAGE_ENABLED = 6120, PANEL_PAGE_SIZE_LABEL, PANEL_PAGE_SIZE,
+    PANEL_MCP_ENABLED = 6130, PANEL_MCP_DESCRIPTION
 };
 
 static const WCHAR panel_syntax[] =
@@ -132,8 +133,11 @@ void drill_panel_apply(HWND dialog, bool dark) {
             SetWindowTheme(child, dark ? L"" : NULL, dark ? L"" : NULL);
         }
     }
-    HWND page_enabled = GetDlgItem(dialog, PANEL_PAGE_ENABLED);
-    if (page_enabled) SetWindowTheme(page_enabled, dark ? L"" : NULL, dark ? L"" : NULL);
+    const int checkboxes[] = {PANEL_PAGE_ENABLED, PANEL_MCP_ENABLED};
+    for (size_t i = 0; i < ARRAYSIZE(checkboxes); ++i) {
+        HWND child = GetDlgItem(dialog, checkboxes[i]);
+        if (child) SetWindowTheme(child, dark ? L"" : NULL, dark ? L"" : NULL);
+    }
     RedrawWindow(dialog, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
 }
 

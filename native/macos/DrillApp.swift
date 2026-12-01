@@ -12,6 +12,13 @@ func commandLineRoot(_ path: UnsafePointer<CChar>?) -> URL? {
 struct DrillApp {
     static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.first == "--mcp" {
+            guard arguments.count == 1 else {
+                FileHandle.standardError.write(Data("Usage: Drill --mcp\n".utf8))
+                exit(2)
+            }
+            exit(drill_mcp_run { McpPreferences.standard.isEnabled() })
+        }
         if arguments == ["--version"] {
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
             print("Drill \(version as? String ?? "2.0.0")")
@@ -42,15 +49,18 @@ struct DrillApp {
 final class DrillDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWindowDelegate {
     private let model: SearchModel
     private let defaults: UserDefaults
+    private let mcpPreferences: McpPreferences
     private let accessibilityEnabled: Bool
     private let present: @MainActor (NSWindow) -> Void
     private var window: NSWindow?
     private var panels: [String: NSWindow] = [:]
 
-    init(root: URL?, defaults: UserDefaults = .standard, accessibilityEnabled: Bool = false,
+    init(root: URL?, defaults: UserDefaults = .standard, mcpPreferences: McpPreferences = .standard,
+         accessibilityEnabled: Bool = false,
          present: @escaping @MainActor (NSWindow) -> Void = { $0.makeKeyAndOrderFront(nil) }) {
         model = SearchModel(root: root, defaults: defaults)
         self.defaults = defaults
+        self.mcpPreferences = mcpPreferences
         self.accessibilityEnabled = accessibilityEnabled
         self.present = present
     }
@@ -119,6 +129,12 @@ final class DrillDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation
         }
     }
 
+    @objc private func showAISettings(_ sender: Any?) {
+        presentPanel("AI", size: NSSize(width: 500, height: 260)) { _ in
+            AISettings(preferences: mcpPreferences)
+        }
+    }
+
     @objc private func showSyntax(_ sender: Any?) {
         presentPanel("Search syntax", size: NSSize(width: 520, height: 560)) { _ in SyntaxHelp() }
     }
@@ -177,6 +193,7 @@ final class DrillDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation
         settings.addItem(withTitle: "Interface…", action: #selector(showInterface(_:)), keyEquivalent: ",").target = self
         settings.addItem(withTitle: "Search…", action: #selector(showSearchSettings(_:)), keyEquivalent: "").target = self
         settings.addItem(withTitle: "Permissions…", action: #selector(showPermissions(_:)), keyEquivalent: "").target = self
+        settings.addItem(withTitle: "AI…", action: #selector(showAISettings(_:)), keyEquivalent: "").target = self
 
         let window = submenu("Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")

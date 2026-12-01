@@ -44,6 +44,7 @@ def wait(description, read, expected, timeout=30):
 # Newer ATK releases call the old "push button" role "button".
 ROLE_FRAME = 23
 ROLE_BUTTON = 43
+ROLE_DIALOG = 16
 
 
 class Desktop:
@@ -261,6 +262,40 @@ def check_display_preferences(window, config_path):
     wait("display preferences preserve the selected row", window.selected, [1])
 
 
+def check_ai_settings(binary, root, env):
+    config = Path(env["XDG_CONFIG_HOME"]) / "drill" / "ai.ini"
+    assert not config.exists(), "MCP should require opting in"
+    for enabled in (False, True):
+        process = subprocess.Popen([binary, "--root", root], env=env)
+        try:
+            window = Window()
+            api = window.desktop
+            api.click(api.widget(window.frame, "Settings"))
+            api.click(api.widget(window.frame, "AI…"))
+            dialog = api.widget(api.registry, "AI", role=ROLE_DIALOG)
+            toggle = api.widget(dialog, "Enable MCP server")
+
+            def checked():
+                return bool(api.call(toggle, "Accessible", "GetState")[0] & (1 << 4))
+
+            def saved():
+                preferences = ConfigParser()
+                preferences.read(config)
+                return preferences.getboolean("AI", "mcp_enabled", fallback=None)
+
+            wait("MCP preference in a new window", checked, enabled)
+            api.click(toggle)
+            wait("MCP toggle changes state", checked, not enabled)
+            wait("MCP preference is saved", saved, not enabled)
+            api.click(api.widget(dialog, "Close"))
+            xdotool("key", "Escape")
+            assert process.wait(timeout=10) == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+
 def check_window(root, marker, interface_config):
     window = Window()
     api = window.desktop
@@ -406,6 +441,7 @@ def test(binary):
         check_geometry(binary, root, env, xdotool, wait)
         from linux_search_settings import check_search_settings
         check_search_settings(binary, root, env, Window, xdotool, wait)
+        check_ai_settings(binary, home / "pagination", env)
 
 
 if __name__ == "__main__":

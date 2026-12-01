@@ -28,7 +28,19 @@ fn main() -> std::io::Result<()> {
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
 
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|arg| arg == "--mcp").is_some() {
+        if args.next().is_some() {
+            eprintln!("Usage: drill --mcp");
+            return ExitCode::from(2);
+        }
+        #[cfg(target_os = "linux")]
+        let catalog: Option<drill_mcp::CatalogSearch> = Some(drill_desktop::mcp_app_entries);
+        #[cfg(windows)]
+        let catalog = None;
+        let code = drill_mcp::run_stdio(drill_desktop::mcp_enabled, catalog);
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
     let mut root = None;
     while let Some(arg) = args.next() {
         if arg == "--version" {

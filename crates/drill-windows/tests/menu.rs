@@ -103,6 +103,7 @@ fn native_menu_routes_only_its_enabled_commands_and_restores_previous_menu() {
     assert!(!enabled(search, 1) && !enabled(bar, 4));
     select(&window, search, 1);
     select(&window, settings, 0);
+    select(&window, settings, 2);
     select(&window, search, 2); // Continue is disabled until a page can resume.
     select(&window, help, 1);
     select(&window, previous, 0);
@@ -129,6 +130,7 @@ fn native_menu_routes_only_its_enabled_commands_and_restores_previous_menu() {
     menu.set_command_enabled(Command::Continue, true);
     select(&window, search, 2);
     select(&window, settings, 0);
+    select(&window, settings, 2);
     // SAFETY: This synchronous invocation uses the registered Win32 command identifier.
     unsafe { SendMessageW(hwnd, 0x0111, syntax_id as usize, 0) };
     assert_eq!(
@@ -142,6 +144,7 @@ fn native_menu_routes_only_its_enabled_commands_and_restores_previous_menu() {
             Command::Stop,
             Command::Continue,
             Command::Interface,
+            Command::AiSettings,
             Command::Syntax
         ]
     );
@@ -149,7 +152,7 @@ fn native_menu_routes_only_its_enabled_commands_and_restores_previous_menu() {
     // SAFETY: The hidden window remains live and resumes ownership of the original menu.
     assert_eq!(unsafe { GetMenu(hwnd) }, previous);
     select(&window, previous, 0);
-    assert_eq!(commands.borrow().len(), 9);
+    assert_eq!(commands.borrow().len(), 10);
 }
 
 #[test]

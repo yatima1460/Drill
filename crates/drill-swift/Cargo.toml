@@ -10,3 +10,6 @@ crate-type = ["staticlib", "rlib"]
 [target.'cfg(unix)'.dependencies]
 drill-core = { path = "../drill-core" }
 drill-icons = { path = "../drill-icons" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+drill-mcp = { path = "../drill-mcp" }

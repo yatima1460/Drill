@@ -34,6 +34,7 @@ static const struct {
     { SEARCH_POPUP, MENU_CONTINUE, L"&Continue", 0, 0 },
     { SETTINGS_POPUP, MENU_INTERFACE, L"&Interface\x2026\tCtrl+,", FCONTROL, VK_OEM_COMMA },
     { SETTINGS_POPUP, MENU_SEARCH_SETTINGS, L"&Search\x2026", 0, 0 },
+    { SETTINGS_POPUP, MENU_AI_SETTINGS, L"&AI\x2026", 0, 0 },
     { HELP_POPUP, MENU_SYNTAX, L"&Syntax\tF1", 0, VK_F1 },
 };
 
@@ -79,7 +80,8 @@ static bool dispatch_menu(DrillMenu *menu, unsigned command) {
         return false;
     }
     UINT state = GetMenuState(menu->bar, FIRST_DRILL_COMMAND + command, MF_BYCOMMAND);
-    bool settings_command = command == MENU_INTERFACE || command == MENU_SEARCH_SETTINGS;
+    bool settings_command = command == MENU_INTERFACE || command == MENU_SEARCH_SETTINGS ||
+                            command == MENU_AI_SETTINGS;
     if (!(state & (MF_DISABLED | MF_GRAYED)) && (!settings_command || menu->settings)) {
         menu->dispatch(menu->context, (uint8_t)command);
         // The callback can synchronously detach the menu.
