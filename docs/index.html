@@ -39,6 +39,7 @@
                 <th scope="col">Platform</th>
                 <th scope="col">x86-64</th>
                 <th scope="col">ARM64</th>
+                <th scope="col">Packages</th>
               </tr>
             </thead>
             <tbody>
@@ -46,23 +47,29 @@
                 <th scope="row">macOS <small class="download-note">13 or later</small></th>
                 <td><div class="download-cell" id="macos-x86-64">Unavailable</div></td>
                 <td><div class="download-cell" id="macos-arm64">Unavailable</div></td>
+                <td>—</td>
               </tr>
               <tr data-os="windows">
                 <th scope="row">Windows</th>
                 <td><div class="download-cell" id="windows-x86-64">Unavailable</div></td>
                 <td><div class="download-cell" id="windows-arm64">Unavailable</div></td>
+                <td>—</td>
               </tr>
               <tr data-os="linux">
                 <th scope="row">Linux</th>
                 <td><div class="download-cell" id="linux-x86-64">Unavailable</div></td>
                 <td><div class="download-cell" id="linux-arm64">Unavailable</div></td>
+                <td><div class="download-cell" id="linux-packages"></div></td>
               </tr>
             </tbody>
           </table>
-          <div class="download-options">
-            <a class="btn btn-primary" id="release-fallback" href="https://github.com/yatima1460/Drill/releases/latest">Download latest release</a>
+          <div class="download-options" id="release-fallback">
+            <a class="btn btn-primary" href="https://github.com/yatima1460/Drill/releases/latest">Download latest release</a>
             <a class="btn btn-primary btn-with-icon" id="aur-download" href="https://aur.archlinux.org/packages/drill-search" target="_blank" rel="noopener noreferrer" aria-label="AUR (Arch User Repository, opens in a new tab)">
-              <img class="os-icon-img" src="arch-linux-logo.svg" alt="" /> AUR <small aria-hidden="true">↗</small>
+              <img class="os-icon-img" src="arch-linux-logo.svg" alt="" /> AUR
+              <svg class="external-link-icon" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M7 3.5H3.5v9h9V9m-6 0 6-6m-4 0h4v4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"></path>
+              </svg>
             </a>
           </div>
         </div>
