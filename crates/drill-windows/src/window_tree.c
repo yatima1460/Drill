@@ -4,7 +4,8 @@ struct DrillTreeSlot {
     HTREEITEM item, last_child;
     size_t rank, last_existing_rank, next_default;
     uint64_t row;
-    bool sort_children, default_opened;
+    bool sort_children, default_opened, default_queued;
+    DrillTreeQueue waiting_for_open;
 };
 
 static DrillTreeSlot *tree_slot(const DrillWindow *ui, HTREEITEM item) {
@@ -33,12 +34,16 @@ static bool tree_expanded(const DrillWindow *ui, HTREEITEM item) {
     return (TreeView_GetItemState(ui->tree, item, TVIS_EXPANDED) & TVIS_EXPANDED) != 0;
 }
 
-static bool tree_item_displayable(const DrillWindow *ui, HTREEITEM item) {
+static HTREEITEM collapsed_tree_ancestor(const DrillWindow *ui, HTREEITEM item) {
     for (HTREEITEM parent = TreeView_GetParent(ui->tree, item); parent;
          parent = TreeView_GetParent(ui->tree, parent)) {
-        if (!tree_expanded(ui, parent)) return false;
+        if (!tree_expanded(ui, parent)) return parent;
     }
-    return true;
+    return NULL;
+}
+
+static bool tree_item_displayable(const DrillWindow *ui, HTREEITEM item) {
+    return !collapsed_tree_ancestor(ui, item);
 }
 
 static bool tree_descends_from(const DrillWindow *ui, HTREEITEM item, HTREEITEM ancestor) {
@@ -72,6 +77,19 @@ static void show_tree_row(DrillWindow *ui, uint64_t row) {
     if (item) TreeView_EnsureVisible(ui->tree, item);
 }
 
+static void append_tree_defaults(DrillWindow *ui, DrillTreeQueue *queue, DrillTreeQueue entries) {
+    if (!entries.first) return;
+    if (queue->last) ui->tree_slots[queue->last].next_default = entries.first;
+    else queue->first = entries.first;
+    queue->last = entries.last;
+}
+
+static void confirm_tree_open(DrillWindow *ui, DrillTreeSlot *slot) {
+    slot->default_opened = true;
+    append_tree_defaults(ui, &ui->tree_defaults, slot->waiting_for_open);
+    slot->waiting_for_open = (DrillTreeQueue){0};
+}
+
 static void apply_tree_defaults(DrillWindow *ui);
 
 static void tree_disclosure_changed(DrillWindow *ui, HTREEITEM item) {
@@ -79,8 +97,8 @@ static void tree_disclosure_changed(DrillWindow *ui, HTREEITEM item) {
     if (item == ui->tree_collapsing) ui->tree_collapsing = NULL;
     if (item && tree_expanded(ui, item)) {
         DrillTreeSlot *slot = tree_slot(ui, item);
-        if (slot) slot->default_opened = true;
-        if (ui->tree_first_default) {
+        if (slot) confirm_tree_open(ui, slot);
+        if (ui->tree_defaults.first) {
             ui->syncing = true;
             apply_tree_defaults(ui);
             ui->syncing = false;
@@ -155,7 +173,7 @@ static void reset_tree(DrillWindow *ui) {
     ui->tree_slots = NULL;
     ui->tree_rows = NULL;
     ui->tree_capacity = 0;
-    ui->tree_first_default = ui->tree_last_default = 0;
+    ui->tree_defaults = (DrillTreeQueue){0};
     ui->tree_node_count = 0;
     ui->tree_row_capacity = 0;
     ui->tree_row_count = 0;
@@ -201,26 +219,39 @@ static size_t tree_key(const DrillWindow *ui, uint64_t id) {
 
 static void queue_tree_default(DrillWindow *ui, size_t key) {
     DrillTreeSlot *slot = &ui->tree_slots[key];
-    if (!key || slot->default_opened || slot->next_default || ui->tree_last_default == key) return;
-    if (ui->tree_last_default) ui->tree_slots[ui->tree_last_default].next_default = key;
-    else ui->tree_first_default = key;
-    ui->tree_last_default = key;
+    if (!key || slot->default_opened || slot->default_queued) return;
+    slot->default_queued = true;
+    append_tree_defaults(ui, &ui->tree_defaults, (DrillTreeQueue){key, key});
 }
 
 static void apply_tree_defaults(DrillWindow *ui) {
-    size_t key = ui->tree_first_default;
-    ui->tree_first_default = ui->tree_last_default = 0;
-    while (key) {
+    DrillTreeQueue retry = {0};
+    while (ui->tree_defaults.first) {
+        size_t key = ui->tree_defaults.first;
         DrillTreeSlot *slot = &ui->tree_slots[key];
-        size_t next = slot->next_default;
+        ui->tree_defaults.first = slot->next_default;
+        if (!ui->tree_defaults.first) ui->tree_defaults.last = 0;
         slot->next_default = 0;
-        if (!slot->default_opened && tree_item_displayable(ui, slot->item)) {
-            if (!tree_expanded(ui, slot->item)) TreeView_Expand(ui->tree, slot->item, TVE_EXPAND);
-            slot->default_opened = tree_expanded(ui, slot->item);
+        if (slot->default_opened) {
+            slot->default_queued = false;
+            continue;
         }
-        if (!slot->default_opened) queue_tree_default(ui, key);
-        key = next;
+        DrillTreeSlot *blocked = tree_slot(ui, collapsed_tree_ancestor(ui, slot->item));
+        if (blocked) {
+            // Keep this work dormant until its own ancestor opens.
+            append_tree_defaults(ui, &blocked->waiting_for_open, (DrillTreeQueue){key, key});
+            continue;
+        }
+        if (!tree_expanded(ui, slot->item)) TreeView_Expand(ui->tree, slot->item, TVE_EXPAND);
+        if (tree_expanded(ui, slot->item)) {
+            slot->default_queued = false;
+            confirm_tree_open(ui, slot);
+        } else {
+            // Retry a native failure on the next update, once per batch.
+            append_tree_defaults(ui, &retry, (DrillTreeQueue){key, key});
+        }
     }
+    ui->tree_defaults = retry;
 }
 
 static bool set_tree_item(DrillWindow *ui, const DrillTreeNode *node, DrillTreeSlot *slot,

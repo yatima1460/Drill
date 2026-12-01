@@ -14,6 +14,7 @@
 
 enum { ID_QUERY = 101, ID_MODE, ID_RESULTS, ID_STATUS, ID_STOP, ID_CONTINUE, ID_TREE };
 typedef struct DrillTreeSlot DrillTreeSlot;
+typedef struct { size_t first, last; } DrillTreeQueue;
 typedef struct {
     DrillModel *model;
     DrillWinActions *actions;
@@ -27,7 +28,7 @@ typedef struct {
     DrillTreeSlot *tree_slots;
     HTREEITEM *tree_rows, tree_collapsing;
     size_t tree_capacity, tree_node_count, tree_row_capacity, tree_row_count;
-    size_t tree_first_default, tree_last_default;
+    DrillTreeQueue tree_defaults;
     uint64_t tree_base, tree_first_row, tree_revision, tree_order_revision;
     HBRUSH background, field;
     COLORREF face_color, text_color, list_color, stripe_color;
