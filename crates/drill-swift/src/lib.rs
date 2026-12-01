@@ -2,6 +2,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 //! C interface between the native macOS app and Drill's Rust search core.
 
+#[path = "../../drill-query/ffi/highlight.rs"]
+mod highlight;
 mod icons;
 
 use drill_core::{DiscoveryCache, Entry, FileFilter, MatchKind, Search, SearchQuery};

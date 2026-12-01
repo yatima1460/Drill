@@ -45,25 +45,29 @@ pub(crate) fn normalized(text: &str) -> Cow<'_, str> {
     }
     let mut output = String::with_capacity(lowercase.len());
     for c in lowercase.chars() {
-        let point = u32::from(c);
-        if c.is_ascii() {
-            output.push(c);
-        } else if (0xAC00..=0xD7A3).contains(&point) {
-            // UAX #15, Hangul syllable decomposition into leading, vowel and trailing jamo.
-            let syllable = point - 0xAC00;
-            output.push(char::from_u32(0x1100 + syllable / (21 * 28)).unwrap());
-            output.push(char::from_u32(0x1161 + syllable / 28 % 21).unwrap());
-            let trailing = syllable % 28;
-            if trailing != 0 {
-                output.push(char::from_u32(0x11A7 + trailing).unwrap());
-            }
-        } else if let Some((offset, len)) = lookup_replacement(point) {
-            output.push_str(&REPLACEMENTS[offset..offset + len]);
-        } else {
-            output.push(c);
-        }
+        push_normalized(&mut output, c);
     }
     Cow::Owned(output)
+}
+
+pub(crate) fn push_normalized(output: &mut String, lowercase: char) {
+    let point = u32::from(lowercase);
+    if lowercase.is_ascii() {
+        output.push(lowercase);
+    } else if (0xAC00..=0xD7A3).contains(&point) {
+        // UAX #15, Hangul syllable decomposition into leading, vowel and trailing jamo.
+        let syllable = point - 0xAC00;
+        output.push(char::from_u32(0x1100 + syllable / (21 * 28)).unwrap());
+        output.push(char::from_u32(0x1161 + syllable / 28 % 21).unwrap());
+        let trailing = syllable % 28;
+        if trailing != 0 {
+            output.push(char::from_u32(0x11A7 + trailing).unwrap());
+        }
+    } else if let Some((offset, len)) = lookup_replacement(point) {
+        output.push_str(&REPLACEMENTS[offset..offset + len]);
+    } else {
+        output.push(lowercase);
+    }
 }
 
 #[cfg(test)]

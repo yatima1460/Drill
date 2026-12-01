@@ -1,6 +1,8 @@
 //! Shared search and result model for the Win32 and GTK desktop frontends.
 #![cfg(any(windows, target_os = "linux", test))]
 
+#[path = "../../drill-query/ffi/highlight.rs"]
+mod highlight;
 mod icons;
 #[cfg(target_os = "linux")]
 mod linux_apps;

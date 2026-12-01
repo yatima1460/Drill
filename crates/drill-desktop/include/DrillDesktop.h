@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "../../drill-query/ffi/DrillHighlight.h"
 #ifdef _WIN32
 typedef uint16_t DrillPathChar;
 #else

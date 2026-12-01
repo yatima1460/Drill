@@ -3,6 +3,7 @@
 
 mod fuzzy;
 mod glob;
+mod highlight;
 mod normalization;
 use normalization::normalized;
 
