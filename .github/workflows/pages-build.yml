@@ -9,6 +9,8 @@ on:
     outputs:
       publishing:
         value: ${{ jobs.build.outputs.publishing }}
+      release_fingerprint:
+        value: ${{ jobs.build.outputs.release_fingerprint }}
 permissions: {}
 jobs:
   build:
@@ -22,6 +24,7 @@ jobs:
     outputs:
       validate: ${{ steps.changes.outputs.validate }}
       publishing: ${{ steps.changes.outputs.publishing }}
+      release_fingerprint: ${{ steps.release.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,18 +48,38 @@ jobs:
               [[ "$state" == success ]] && git diff --quiet "$base" HEAD -- docs/ \
               ':(exclude,icase,glob)docs/**/*.md' ':(exclude,icase,glob)docs/**/*.markdown' \
               tools/website-ci/ .github/workflows/{website,pages,pages-build}.yml \
-              .github/actions/publish-pages/ .github/ci/check-pages-main.sh; then
+              .github/actions/publish-pages/ .github/ci/{check-pages-main.sh,latest-release.py}; then
               validate=false
             fi
           fi
           echo "validate=$validate" >> "$GITHUB_OUTPUT"
+      - name: Fetch the latest public release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fingerprint=$(python3 .github/ci/latest-release.py --output "$RUNNER_TEMP/drill-release.json")
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Render the static homepage
+        run: |
+          cp -R docs _pages-source
+          python3 tools/website-ci/render-release.py --source docs/index.html --stylesheet docs/styles.css \
+            --release-json "$RUNNER_TEMP/drill-release.json" --output _pages-source/index.html
       - uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1.0.13
         with:
-          source: ./docs
+          source: ./_pages-source
           destination: ./_site
       - name: Check the public homepage and documentation URLs
         run: |
-          cmp docs/index.html _site/index.html
+          test -s _site/index.html
+          cmp _pages-source/index.html _site/index.html
+          # Exit status 1 is grep's expected result for a site without script tags.
+          status=0
+          grep -rEin --include='*.html' '<script([[:space:]/>]|$)' _site || status=$?
+          if [[ "$status" != 1 ]]; then
+            echo 'Script-free HTML verification failed.' >&2
+            exit 1
+          fi
           for page in rust-migration verification; do
             cmp "docs/$page.md" "_site/$page.md"
             test -s "_site/$page.html"

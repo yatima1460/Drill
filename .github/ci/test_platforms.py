@@ -179,6 +179,8 @@ class PlatformRouting(unittest.TestCase):
             ([".github/workflows/pages-build.yml"], {"pages"}),
             ([".github/actions/publish-pages/action.yml"], {"pages"}),
             ([".github/ci/check-pages-main.sh"], {"pages"}),
+            ([".github/ci/latest-release.py"], {"pages"}),
+            (["tools/website-ci/render-release.py"], {"pages", "pages-force-validate"}),
             (["tools/website-ci/package.json"], {"website"}),
             ([".github/workflows/website.yml"], {"website"}),
             (["docs/README.MARKDOWN", "tools/website-ci/package.json"], {"pages", "pages-force-validate"}),
