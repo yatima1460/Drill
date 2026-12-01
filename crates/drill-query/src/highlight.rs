@@ -1,5 +1,6 @@
-use super::{Matcher, SearchQuery, Tokens};
+use super::{Matcher, PlainTokens, SearchQuery, Tokens};
 use crate::normalization::{normalized, push_normalized};
+use std::collections::HashSet;
 use std::ops::Range;
 
 impl SearchQuery {
@@ -35,11 +36,29 @@ impl SearchQuery {
                 regex
                     .find_iter(displayed_name)
                     .filter(|m| !m.is_empty())
-                    .map(|m| m.range())
-                    .collect(),
+                    .map(|m| m.range()),
             ),
             _ => Vec::new(),
         }
+    }
+}
+
+impl PlainTokens {
+    fn highlight_tokens(&self) -> impl Iterator<Item = &str> {
+        // Keep traversal on the original token list. Prepare distinct indices
+        // once, when a frontend first needs literal highlight ranges.
+        self.distinct
+            .get_or_init(|| {
+                let mut seen = HashSet::new();
+                self.literals
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, token)| seen.insert(token.as_str()))
+                    .map(|(index, _)| index)
+                    .collect()
+            })
+            .iter()
+            .map(|&index| self.literals[index].as_str())
     }
 }
 
@@ -48,7 +67,7 @@ fn one_range(range: Range<usize>) -> Vec<Range<usize>> {
 }
 
 fn text_ranges(
-    tokens: &[String],
+    tokens: &PlainTokens,
     exact: &str,
     name: &str,
     original_len: usize,
@@ -57,14 +76,16 @@ fn text_ranges(
     if name == exact {
         return one_range(0..original_len);
     }
-    let mut ranges = Vec::new();
-    for token in tokens {
+    // At a given start only the furthest end can affect the union. One slot
+    // per normalized byte bounds bookkeeping even for many overlapping tokens.
+    let mut ends = vec![0; name.len()];
+    for token in tokens.highlight_tokens() {
         let Some(mut start) = name.find(token) else {
             return Vec::new();
         };
         let step = token.chars().next().unwrap().len_utf8();
         loop {
-            ranges.push(project(start..start + token.len()));
+            ends[start] = ends[start].max(start + token.len());
             // Advance from the start to include overlapping occurrences, such as "ana" in "banana".
             let next = start + step;
             let Some(offset) = name[next..].find(token) else {
@@ -73,20 +94,24 @@ fn text_ranges(
             start = next + offset;
         }
     }
-    ranges.sort_unstable_by_key(|range| range.start);
-    merge_sorted(ranges)
+    merge_sorted(
+        ends.into_iter()
+            .enumerate()
+            .filter(|&(_, end)| end != 0)
+            .map(|(start, end)| project(start..end)),
+    )
 }
 
-fn merge_sorted(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
-    // dedup_by passes the later range first and removes it when combined.
-    ranges.dedup_by(|next, previous| {
-        if next.start > previous.end {
-            return false;
+fn merge_sorted(ranges: impl IntoIterator<Item = Range<usize>>) -> Vec<Range<usize>> {
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        if let Some(last) = merged.last_mut().filter(|last| range.start <= last.end) {
+            last.end = last.end.max(range.end);
+        } else {
+            merged.push(range);
         }
-        previous.end = previous.end.max(next.end);
-        true
-    });
-    ranges
+    }
+    merged
 }
 
 struct SourceRange {
@@ -148,6 +173,30 @@ mod tests {
         assert!(SearchQuery::parse(" ")
             .highlight_ranges("Jo.txt")
             .is_empty());
+    }
+
+    #[test]
+    fn pasted_literals_reuse_distinct_tokens_and_merge_overlapping_matches() {
+        let mut input = "a ".repeat(10_000);
+        let name = "a".repeat(255);
+        for len in 2..name.len() {
+            input.push_str(&name[..len]);
+            input.push(' ');
+        }
+        let query = SearchQuery::parse(&input);
+        let Matcher::Text {
+            tokens: Tokens::Plain(tokens),
+            ..
+        } = &query.0
+        else {
+            panic!("expected literal tokens");
+        };
+
+        assert!(query.classify(&name).is_some());
+        assert!(tokens.distinct.get().is_none());
+        assert_eq!(query.highlight_ranges(&name), one_range(0..name.len()));
+        assert_eq!(tokens.distinct.get().unwrap().len(), name.len() - 1);
+        assert_eq!(query.highlight_ranges(&name), one_range(0..name.len()));
     }
 
     #[test]
