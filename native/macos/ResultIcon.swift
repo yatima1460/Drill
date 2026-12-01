@@ -51,7 +51,17 @@ private struct IconArtwork {
     var animation: AnimatedIcon?
 }
 
-private struct IconRequest: Equatable {
+private enum IconRequest: Equatable {
+    case photosLibrary
+    case file(FileIconRequest)
+
+    var thumbnailVersion: ThumbnailVersion? {
+        guard case let .file(file) = self else { return nil }
+        return file.thumbnailVersion
+    }
+}
+
+private struct FileIconRequest: Equatable {
     let path: Data
     let fileExtension: String
     let isDirectory: Bool
@@ -78,31 +88,15 @@ private final class IconRead: Operation, @unchecked Sendable {
 
     override func main() {
         guard !isCancelled else { return }
-        let policy = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
-        let scope = IOPOL_SCOPE_THREAD
-        let previous = getiopolicy_np(policy, scope)
-        let canInspect = previous >= 0 && setiopolicy_np(policy, scope, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0
-        defer { if canInspect { _ = setiopolicy_np(policy, scope, previous) } }
-
         let artwork = autoreleasepool {
-            let availability = canInspect ? inspect(request.path) : .unavailable
-            if !isCancelled, request.thumbnailVersion?.type == .gif, case let .localFile(version) = availability {
-                let key = GIFFrameCache.Key(path: request.path, version: version)
-                if let animation = Self.gifFrames.animation(for: key) {
-                    return IconArtwork(image: nil, availability: availability, animation: animation)
-                }
-                let decoded = decodeGIF(request.path)
-                let current = inspect(request.path)
-                guard case let .localFile(after) = current, after == version else {
-                    return IconArtwork(image: typeIcon(), availability: current)
-                }
-                if let animation = decoded {
-                    Self.gifFrames.insert(animation, for: key)
-                    return IconArtwork(image: nil, availability: current, animation: animation)
-                }
-                return IconArtwork(image: typeIcon(), availability: current)
+            switch request {
+            case .photosLibrary:
+                let type = UTType("com.apple.photos.library") ?? .package
+                let image = resultIconBitmap(NSWorkspace.shared.icon(for: type))
+                return IconArtwork(image: image, availability: .unavailable)
+            case let .file(file):
+                return fileArtwork(for: file)
             }
-            return IconArtwork(image: image(for: availability), availability: availability)
         }
         guard !isCancelled else { return }
         Task { @MainActor in
@@ -110,17 +104,45 @@ private final class IconRead: Operation, @unchecked Sendable {
         }
     }
 
-    private func image(for availability: FileIconAvailability) -> CGImage? {
+    private func fileArtwork(for request: FileIconRequest) -> IconArtwork {
+        let policy = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
+        let scope = IOPOL_SCOPE_THREAD
+        let previous = getiopolicy_np(policy, scope)
+        let canInspect = previous >= 0 && setiopolicy_np(policy, scope, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0
+        defer { if canInspect { _ = setiopolicy_np(policy, scope, previous) } }
+
+        let availability = canInspect ? inspect(request.path) : .unavailable
+        if !isCancelled, request.thumbnailVersion?.type == .gif, case let .localFile(version) = availability {
+            let key = GIFFrameCache.Key(path: request.path, version: version)
+            if let animation = Self.gifFrames.animation(for: key) {
+                return IconArtwork(image: nil, availability: availability, animation: animation)
+            }
+            let decoded = decodeGIF(request.path)
+            let current = inspect(request.path)
+            guard case let .localFile(after) = current, after == version else {
+                return IconArtwork(image: typeIcon(for: request), availability: current)
+            }
+            if let animation = decoded {
+                Self.gifFrames.insert(animation, for: key)
+                return IconArtwork(image: nil, availability: current, animation: animation)
+            }
+            return IconArtwork(image: typeIcon(for: request), availability: current)
+        }
+        return IconArtwork(image: image(for: request, availability: availability), availability: availability)
+    }
+
+    private func image(for request: FileIconRequest, availability: FileIconAvailability) -> CGImage? {
         guard !isCancelled else { return nil }
-        if case .dataless = availability { return typeIcon() }
+        if case .dataless = availability { return typeIcon(for: request) }
         if let preview = request.thumbnailVersion {
             if preview.type != .gif, case .localFile = availability, let path = String(data: request.path, encoding: .utf8),
                let thumbnail = thumbnail(at: path, type: preview.type) { return thumbnail }
-            return typeIcon()
+            return typeIcon(for: request)
         }
         if request.embeddedExtension != nil {
-            if case .localFile = availability, !request.isDirectory, request.enabled, let decoded = embeddedIcon() { return decoded }
-            return typeIcon()
+            if case .localFile = availability, !request.isDirectory, request.enabled,
+               let decoded = embeddedIcon(at: request.path) { return decoded }
+            return typeIcon(for: request)
         }
         switch availability {
         case .localFile, .localDirectory:
@@ -131,7 +153,7 @@ private final class IconRead: Operation, @unchecked Sendable {
         }
     }
 
-    private func typeIcon() -> CGImage? {
+    private func typeIcon(for request: FileIconRequest) -> CGImage? {
         let type: UTType
         if request.isDirectory {
             type = .folder
@@ -143,10 +165,10 @@ private final class IconRead: Operation, @unchecked Sendable {
         return resultIconBitmap(NSWorkspace.shared.icon(for: type))
     }
 
-    private func embeddedIcon() -> CGImage? {
+    private func embeddedIcon(at path: Data) -> CGImage? {
         var pixels = Data(count: 32 * 32 * 4)
         let decoded = pixels.withUnsafeMutableBytes { output in
-            request.path.withUnsafeBytes { input in
+            path.withUnsafeBytes { input in
                 drill_decode_icon(input.bindMemory(to: UInt8.self).baseAddress, input.count,
                                   output.bindMemory(to: UInt8.self).baseAddress, output.count)
             }
@@ -241,11 +263,16 @@ struct ResultIcon: View {
 
     private var request: IconRequest {
         let name = row.name.lowercased()
+        if row.isDirectory, name.hasSuffix(".photoslibrary"), name != ".photoslibrary" {
+            return .photosLibrary
+        }
         let embedded = name.hasSuffix(".exe") ? "exe" : name.hasSuffix(".appimage") ? "appimage" : nil
-        return IconRequest(path: row.path, fileExtension: embedded ?? (name as NSString).pathExtension,
-                           isDirectory: row.isDirectory, embeddedExtension: embedded,
-                           enabled: embedded == "exe" ? showExeIcons : embedded == "appimage" && showAppImageIcons,
-                           thumbnailVersion: embedded == nil ? row.thumbnailVersion : nil)
+        return .file(FileIconRequest(
+            path: row.path, fileExtension: embedded ?? (name as NSString).pathExtension,
+            isDirectory: row.isDirectory, embeddedExtension: embedded,
+            enabled: embedded == "exe" ? showExeIcons : embedded == "appimage" && showAppImageIcons,
+            thumbnailVersion: embedded == nil ? row.thumbnailVersion : nil
+        ))
     }
 
     var body: some View {

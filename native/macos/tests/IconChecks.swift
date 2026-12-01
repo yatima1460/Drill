@@ -127,6 +127,17 @@ func exerciseResultIcons() throws {
         try wait(rowWindow(path, directory: directory), "Missing native artwork for \(path)") { $0 == expected }
     }
 
+    // The nonexistent mixed-case library should show a type icon without inspecting its path.
+    let library = manager.temporaryDirectory.appendingPathComponent("DrillIcon-\(UUID()).PhOtOsLiBrArY")
+    let libraryInspections = OSAllocatedUnfairLock(initialState: 0)
+    let libraryWindow = rowWindow(library.path, directory: true, inspect: { _ in
+        libraryInspections.withLock { $0 += 1 }
+        return .dataless(inICloud: true)
+    })
+    let photosArt = try nativeReference(NSWorkspace.shared.icon(for: UTType("com.apple.photos.library") ?? .package))
+    try wait(libraryWindow, "Expected native Photos library type artwork") { $0 == photosArt }
+    try require(libraryInspections.withLock { $0 } == 0, "A Photos library icon must never inspect its path")
+
     // A three-second, 2:1 H.264 fixture with orange and cyan halves.
     let mp4 = URL(fileURLWithPath: "native/macos/tests/fixtures/drill-thumbnail.MP4")
     func showsWidescreenColors(_ png: Data) -> Bool {
