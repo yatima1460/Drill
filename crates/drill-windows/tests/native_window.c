@@ -624,11 +624,16 @@ static void test_tree_disclosure(void) {
     REQUIRE(message(tree, TVM_EXPAND, TVE_COLLAPSE, folder));
     REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == folder);
 
-    select_view(0);
-    wait_for_focus(edit);
     key(VK_TAB, false);
     wait_for_focus(combo);
     key(VK_TAB, false);
+    wait_for_focus(tree);
+    DWORD previous_clipboard = GetClipboardSequenceNumber();
+    key('C', true);
+    Sleep(200); // Give the accelerator and any clipboard update time to run.
+    REQUIRE(GetClipboardSequenceNumber() == previous_clipboard);
+
+    select_view(0);
     wait_for_focus(list);
     copy_and_expect(tree_files[0]);
     select_view(3);

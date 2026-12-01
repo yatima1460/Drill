@@ -402,6 +402,13 @@ static LRESULT CALLBACK control_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, 
             POINT pos = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             DrillTreeSlot *slot = tree_hit(ui, pos);
             ui->press_id = slot ? slot->row : 0;
+            if (ui->tree_hidden_id && ui->press_id &&
+                slot == tree_slot(ui, TreeView_GetSelection(ui->tree))) {
+                // A deliberate click on the caret can select its folder even
+                // though User32 will not send another selection notification.
+                ui->tree_hidden_id = 0;
+                select_row(ui, ui->press_id);
+            }
         }
         if (msg == WM_CONTEXTMENU && (HWND)wp == hwnd) {
             tree_context(ui, lp);

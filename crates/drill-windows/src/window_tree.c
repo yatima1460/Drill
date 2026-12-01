@@ -17,6 +17,8 @@ static DrillTreeSlot *tree_slot(const DrillWindow *ui, HTREEITEM item) {
 }
 
 static int selected_tree_index(const DrillWindow *ui) {
+    // The automatic caret on a collapsed branch is for disclosure only.
+    if (ui->tree_hidden_id && ui->tree_hidden_id == ui->selected_id) return -1;
     DrillTreeSlot *slot = tree_slot(ui, TreeView_GetSelection(ui->tree));
     size_t index = slot && slot->row ? drill_row_index(ui->model, slot->row) : SIZE_MAX;
     return index <= INT_MAX ? (int)index : -1;
@@ -285,6 +287,7 @@ static void tree_context(DrillWindow *ui, LPARAM coords) {
     POINT pos = {GET_X_LPARAM(coords), GET_Y_LPARAM(coords)};
     DrillTreeSlot *slot;
     if (pos.x == -1 && pos.y == -1) {
+        if (selected_tree_index(ui) < 0) return;
         HTREEITEM item = TreeView_GetSelection(ui->tree);
         RECT label;
         if (!item || !TreeView_GetItemRect(ui->tree, item, &label, TRUE)) return;
