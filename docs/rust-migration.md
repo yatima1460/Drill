@@ -79,7 +79,14 @@ The signing job retrieves the staged disk image by artifact ID and verifies its 
 
 ### Updating the Homebrew cask
 
-Update the cask in a reviewed pull request after the signed macOS release is published. Download `Drill-macos-arm64.dmg` from that release, confirm its signature and stapled notarization ticket, and calculate its SHA-256 with `shasum -a 256`. Set the cask version to the app bundle's `CFBundleShortVersionString`, a comma, and the GitHub release tag's run ID and attempt. For example, `2.0.0,46730269355-1` points to `rust-release-46730269355-1`. Update `sha256` in the same commit. [Cask source](https://github.com/yatima1460/Drill/blob/main/Casks/drill.rb)
+After a signed production release is published, the **Update the Homebrew cask** job checks that its tag is still the latest release. It verifies the published `Drill-macos-arm64.dmg` against the digest from production signing, then commits the version and checksum together to `Casks/drill.rb` on `main`. The version combines the Cargo package version at the released commit with the tag's run ID and attempt. For example, `2.0.0,46730269355-1` points to `rust-release-46730269355-1`. [Cask source](https://github.com/yatima1460/Drill/blob/main/Casks/drill.rb)
+
+If publication succeeded and the cask update failed, re-run the failed job. A full workflow retry can recover a release published by an earlier attempt of the same run using the signing digest recorded in its release notes. The cask job also compares that digest with GitHub's asset digest and the downloaded DMG. To check a published release with a signing note locally, use Python 3.11 or later and run these read-only commands in Bash.
+
+```sh
+read -r tag commit < <(gh api repos/yatima1460/Drill/releases/latest --jq '[.tag_name, .target_commitish] | @tsv')
+python3 .github/ci/update-homebrew-cask.py --tag "$tag" --commit "$commit" --recover-published --dry-run
+```
 
 From a checkout of the candidate commit, validate it in a test tap with the following commands.
 

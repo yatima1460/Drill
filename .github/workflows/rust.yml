@@ -481,6 +481,10 @@ jobs:
       ${{ !cancelled() && needs.sign-macos.result == 'success' && needs.sign-macos.outputs.signed-id != '' &&
           (github.run_attempt == 1 || github.triggering_actor == 'yatima1460') }}
     runs-on: ubuntu-24.04
+    outputs:
+      published-tag: ${{ steps.publish.outputs.published-tag }}
+      published-dmg-sha256: ${{ steps.publish.outputs.published-dmg-sha256 }}
+      recovery-tag: ${{ steps.publish.outputs.recovery-tag }}
     concurrency:
       group: production-app-release
       cancel-in-progress: false
@@ -512,6 +516,7 @@ jobs:
           name: drill-windows
           path: dist/windows
       - name: Publish downloads
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -527,8 +532,19 @@ jobs:
           latest=$(jq -r '.tag_name // ""' "$snapshot")
           if [[ "$latest" =~ ^rust-release-[0-9]+-[0-9]+$ ]]; then
             case $(gh api "repos/$GH_REPO/compare/$COMMIT_SHA...$latest" --jq .status) in
-              ahead|identical)
+              ahead)
                 echo "Release $latest already covers $COMMIT_SHA."
+                exit 0
+                ;;
+              identical)
+                echo "Release $latest already covers $COMMIT_SHA."
+                if [[ "$latest" =~ ^rust-release-${RUN_ID}-([1-9][0-9]*)$ ]] &&
+                    (( BASH_REMATCH[1] < RUN_ATTEMPT )); then
+                  target=$(gh api "repos/$GH_REPO/releases/tags/$latest" --jq .target_commitish)
+                  if [[ "$target" == "$COMMIT_SHA" ]]; then
+                    echo "recovery-tag=$latest" >> "$GITHUB_OUTPUT"
+                  fi
+                fi
                 exit 0
                 ;;
               behind) ;;
@@ -551,7 +567,43 @@ jobs:
               exit 1
             fi
           done
-          gh release create "rust-release-${RUN_ID}-${RUN_ATTEMPT}" "${linux_packages[@]}" "dist/macos/$DMG_NAME" dist/windows/*.zip --target "$COMMIT_SHA" --title "Rust release ${RUN_NUMBER}" --generate-notes --latest
+          tag="rust-release-${RUN_ID}-${RUN_ATTEMPT}"
+          gh release create "$tag" "${linux_packages[@]}" "dist/macos/$DMG_NAME" dist/windows/*.zip \
+            --target "$COMMIT_SHA" --title "Rust release ${RUN_NUMBER}" --latest --generate-notes \
+            --notes "Signed $DMG_NAME SHA-256: $EXPECTED_SHA256"
+          echo "published-tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "published-dmg-sha256=$EXPECTED_SHA256" >> "$GITHUB_OUTPUT"
+  release-homebrew:
+    name: Update the Homebrew cask
+    needs: release
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success' &&
+          (needs.release.outputs.published-tag != '' || needs.release.outputs.recovery-tag != '') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: production-app-release
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the published DMG and update the cask on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED_TAG: ${{ needs.release.outputs.published-tag }}
+          SIGNED_SHA256: ${{ needs.release.outputs.published-dmg-sha256 }}
+          RECOVERY_TAG: ${{ needs.release.outputs.recovery-tag }}
+        run: |
+          if [[ -n "$PUBLISHED_TAG" ]]; then
+            args=(--tag "$PUBLISHED_TAG" --signed-sha256 "$SIGNED_SHA256")
+          else
+            args=(--tag "$RECOVERY_TAG" --recover-published)
+          fi
+          python3 .github/ci/update-homebrew-cask.py --commit "$GITHUB_SHA" "${args[@]}"
   release-website:
     name: Refresh the release website
     needs: release
