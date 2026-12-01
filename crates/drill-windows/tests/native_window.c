@@ -963,11 +963,17 @@ static HWND open_search_settings(void) {
     return panel;
 }
 
+static void focus_paging_control(HWND panel, HWND target) {
+    // Let the dialog manager select the control, as it does during Tab
+    // navigation, before testing actual keyboard input.
+    message(panel, WM_NEXTDLGCTL, (WPARAM)target, TRUE);
+    wait_for_focus(target);
+}
+
 static void enter_page_size(HWND panel, const WCHAR *input, const WCHAR *displayed) {
     HWND field = control(panel, 6122, L"Edit");
     if (use_msaa) {
-        click(field);
-        wait_for_focus(field);
+        focus_paging_control(panel, field);
         message(field, EM_SETSEL, 0, (LPARAM)-1);
         type_text(input);
         expect_text(field, input);
@@ -984,11 +990,14 @@ static void enter_page_size(HWND panel, const WCHAR *input, const WCHAR *display
 
 static void close_paging_panel(HWND panel) {
     if (use_msaa) {
-        close_panel(panel);
+        focus_paging_control(panel, control(panel, IDCANCEL, L"Button"));
+        key(VK_SPACE, false);
     } else {
         message(panel, WM_COMMAND, IDCANCEL, 0);
-        REQUIRE(!IsWindow(panel) && IsWindowVisible(window));
     }
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    while (IsWindow(panel)) REQUIRE(retry(deadline));
+    REQUIRE(IsWindowVisible(window));
 }
 
 static HWND paused_at(int count) {
@@ -1031,8 +1040,12 @@ static void paging_settings(const WCHAR *executable) {
     panel = open_search_settings();
     enabled = control(panel, 6120, L"Button");
     REQUIRE(message(enabled, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    if (use_msaa) click(enabled);
-    else message(enabled, BM_CLICK, 0, 0);
+    if (use_msaa) {
+        focus_paging_control(panel, enabled);
+        key(VK_SPACE, false);
+    } else {
+        message(enabled, BM_CLICK, 0, 0);
+    }
     results(5);
     REQUIRE(!IsWindowVisible(resume) && !IsWindowEnabled(control(panel, 6122, L"Edit")));
     close_paging_panel(panel);
