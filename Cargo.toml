@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/drill-core", "crates/drill-query", "crates/drill-icons", "crates/drill-desktop", "crates/drill-gtk", "crates/drill-windows", "crates/drill-swift"]
+members = ["crates/drill-core", "crates/drill-query", "crates/drill-icons", "crates/drill-desktop", "crates/drill-gtk", "crates/drill-windows", "crates/drill-swift", "crates/drill-mcp"]
 resolver = "2"
 
 [package]
@@ -18,6 +18,7 @@ verify-packaged-appimage = ["dep:image"]
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 drill-desktop = { path = "crates/drill-desktop" }
+drill-mcp = { path = "crates/drill-mcp" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"], optional = true }

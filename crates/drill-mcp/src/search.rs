@@ -332,6 +332,16 @@ mod tests {
         assert_eq!(result.hits[0].path, path.to_str().unwrap());
     }
 
+    fn blocked_startup(
+        cancel: &AtomicBool,
+        blocked: mpsc::Receiver<()>,
+        done: mpsc::Sender<bool>,
+    ) -> Results {
+        let _ = blocked.recv_timeout(Duration::from_secs(5));
+        done.send(cancel.load(Ordering::Relaxed)).unwrap();
+        Results::Catalog(Vec::new().into_iter())
+    }
+
     #[test]
     fn timeout_interrupts_waiting_for_startup() {
         let (release, blocked) = mpsc::channel::<()>();
@@ -340,11 +350,7 @@ mod tests {
             request("notes", SearchMode::Files, 20),
             &AtomicBool::new(false),
             Instant::now() + Duration::from_millis(500),
-            move |_, cancel| {
-                let _ = blocked.recv_timeout(Duration::from_secs(5));
-                done.send(cancel.load(Ordering::Relaxed)).unwrap();
-                Ok(Results::Catalog(Vec::new().into_iter()))
-            },
+            move |_, cancel| Ok(blocked_startup(&cancel, blocked, done)),
         )
         .unwrap();
 
@@ -366,9 +372,7 @@ mod tests {
             Instant::now() + Duration::from_secs(5),
             move |_, cancel| {
                 worker_cancel.store(true, Ordering::Relaxed);
-                let _ = blocked.recv_timeout(Duration::from_secs(5));
-                done.send(cancel.load(Ordering::Relaxed)).unwrap();
-                Ok(Results::Catalog(Vec::new().into_iter()))
+                Ok(blocked_startup(&cancel, blocked, done))
             },
         );
 

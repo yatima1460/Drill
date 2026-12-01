@@ -19,6 +19,16 @@ use std::time::UNIX_EPOCH;
 
 const MAX_HITS_PER_POLL: u32 = 256;
 
+/// Runs the local server with the opt-in preference supplied by AppKit.
+#[cfg(target_os = "macos")]
+#[no_mangle]
+pub extern "C" fn drill_mcp_run(is_enabled: Option<extern "C" fn() -> bool>) -> std::ffi::c_int {
+    let Some(is_enabled) = is_enabled else {
+        return 2;
+    };
+    drill_mcp::run_stdio(|| is_enabled(), None)
+}
+
 enum Phase {
     Starting {
         receiver: Receiver<Result<Option<Search>, String>>,

@@ -49,6 +49,25 @@ Run `make help` to see common commands, including `make start`, `make test-core`
 
 See [Rust migration notes](docs/rust-migration.md) for development checks and platform status.
 
+## Search from an MCP client
+
+Open **Settings → AI** and turn on **Enable MCP server**. In a local client that supports MCP over standard input and output, set the command to the path to your installed Drill executable and pass the single argument `--mcp`. For example, on macOS with Drill in Applications, use this configuration in clients that accept an `mcpServers` object.
+
+```json
+{
+  "mcpServers": {
+    "drill": {
+      "command": "/Applications/Drill.app/Contents/MacOS/Drill",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+On Windows, use the full path to `Drill.exe`. On Linux, use the installed `drill` executable or the full path to the AppImage. The client can start Drill with its desktop window closed.
+
+The `search` tool uses Drill's normal search locations and accepts a query, a `files` or `apps` mode, and a result limit. It returns names, paths, and whether each result is a directory. The server is off by default. Turning it off in **Settings → AI** revokes future searches and cancels an active search.
+
 ## What happened to the old code?
 
 The old D code and other experimental versions are available in the other branches

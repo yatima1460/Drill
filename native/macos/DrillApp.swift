@@ -12,7 +12,11 @@ func commandLineRoot(_ path: UnsafePointer<CChar>?) -> URL? {
 struct DrillApp {
     static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst())
-        if arguments == ["--mcp"] {
+        if arguments.first == "--mcp" {
+            guard arguments.count == 1 else {
+                FileHandle.standardError.write(Data("Usage: Drill --mcp\n".utf8))
+                exit(2)
+            }
             exit(drill_mcp_run { McpPreferences.standard.isEnabled() })
         }
         if arguments == ["--version"] {
