@@ -14,7 +14,7 @@ mod priority;
 pub use discovery_cache::DiscoveryCache;
 use discovery_cache::DiscoveryHints;
 #[cfg(target_os = "macos")]
-use macos_roots::MusicExclusion;
+use macos_roots::{MusicExclusion, RootPolicy};
 use priority::Priority;
 #[cfg(any(windows, test))]
 mod windows_startup;
@@ -46,7 +46,7 @@ fn search_home() -> PathBuf {
 /// Discovers platform roots, checking cancellation between filesystem operations.
 pub fn default_roots_with_cancel(cancel: &AtomicBool) -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
-    let Some((home, exclusion)) = macos_roots::automatic_search_home(cancel) else {
+    let Some((home, policy)) = RootPolicy::default().automatic_search_home(cancel) else {
         return Vec::new();
     };
     #[cfg(not(target_os = "macos"))]
@@ -55,14 +55,14 @@ pub fn default_roots_with_cancel(cancel: &AtomicBool) -> Vec<PathBuf> {
         cancel,
         &home,
         #[cfg(target_os = "macos")]
-        exclusion,
+        policy,
     )
 }
 
 fn discover_roots(
     cancel: &AtomicBool,
     home: &Path,
-    #[cfg(target_os = "macos")] exclusion: MusicExclusion,
+    #[cfg(target_os = "macos")] policy: RootPolicy,
 ) -> Vec<PathBuf> {
     let config = if cfg!(target_os = "windows") {
         include_str!("../../../src/assets/roots_windows.txt")
@@ -76,7 +76,7 @@ fn discover_roots(
         cancel,
         home,
         #[cfg(target_os = "macos")]
-        exclusion,
+        policy,
     )
 }
 
@@ -84,10 +84,10 @@ fn discover_config_roots(
     config: &str,
     cancel: &AtomicBool,
     home: &Path,
-    #[cfg(target_os = "macos")] exclusion: MusicExclusion,
+    #[cfg(target_os = "macos")] policy: RootPolicy,
 ) -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
-    let candidate_is_dir = |path: &Path| exclusion.resolve_directory(path, cancel).is_some();
+    let candidate_is_dir = |path: &Path| policy.resolve_directory(path, cancel).is_some();
     #[cfg(not(target_os = "macos"))]
     let candidate_is_dir = Path::is_dir;
 
@@ -131,7 +131,7 @@ fn discover_config_roots(
                         .to_string_lossy()
                 };
                 #[cfg(target_os = "macos")]
-                let Some(resolved_parent) = exclusion.resolve_directory(parent, cancel) else {
+                let Some(resolved_parent) = policy.resolve_directory(parent, cancel) else {
                     continue;
                 };
                 #[cfg(target_os = "macos")]
@@ -173,6 +173,11 @@ fn discover_config_roots(
         );
     }
     if roots.is_empty() && !cancel.load(Ordering::Relaxed) {
+        #[cfg(target_os = "macos")]
+        if candidate_is_dir(home) {
+            roots.push(home.to_owned());
+        }
+        #[cfg(not(target_os = "macos"))]
         roots.push(home.to_owned());
     }
     roots.sort();
@@ -327,6 +332,8 @@ struct QueuedDir {
     canonical: PathBuf,
     #[cfg(target_os = "macos")]
     exclude_music_from: Option<MusicExclusion>,
+    #[cfg(target_os = "macos")]
+    automatic_root: bool,
 }
 
 impl QueuedDir {
@@ -337,6 +344,8 @@ impl QueuedDir {
             canonical,
             #[cfg(target_os = "macos")]
             exclude_music_from: None,
+            #[cfg(target_os = "macos")]
+            automatic_root: false,
         }
     }
 
@@ -346,8 +355,13 @@ impl QueuedDir {
     }
 
     #[cfg(target_os = "macos")]
-    fn with_music_exclusion(self, exclude_music_from: Option<MusicExclusion>) -> Self {
+    fn with_root_policy(
+        self,
+        automatic_root: bool,
+        exclude_music_from: Option<MusicExclusion>,
+    ) -> Self {
         Self {
+            automatic_root,
             exclude_music_from,
             ..self
         }
@@ -457,6 +471,8 @@ enum ScanError {
 struct ScanContext<'a> {
     query: &'a SearchQuery,
     filter: FileFilter,
+    #[cfg(target_os = "macos")]
+    root_policy: RootPolicy,
     previews: Option<&'a Mutex<PreviewPaths>>,
     discovery_sample: Option<&'a DiscoveryCache>,
     discovery_hints: Option<&'a DiscoveryHints>,
@@ -517,7 +533,7 @@ impl ScanContext<'_> {
         // exceeds the operating system's pathname limit.
         let entries = fs::read_dir(&queued.canonical).or_else(|error| {
             #[cfg(target_os = "macos")]
-            if queued.exclude_music_from.is_some() {
+            if queued.automatic_root {
                 return Err(error);
             }
             if queued.canonical == dir || self.cancel.load(Ordering::Relaxed) {
@@ -556,6 +572,8 @@ impl ScanContext<'_> {
             let is_subdir = kind.is_dir()
                 && !kind.is_symlink()
                 && !(self.filter == FileFilter::MacBundles && accepted);
+            #[cfg(target_os = "macos")]
+            let is_subdir = is_subdir && !self.root_policy.prunes_photos_library(&file_name);
             if !accepted && !is_subdir {
                 continue;
             }
@@ -578,7 +596,8 @@ impl ScanContext<'_> {
                 let child =
                     QueuedDir::new(rank, canonical).with_discovery_hint(self.discovery_hints);
                 #[cfg(target_os = "macos")]
-                let child = child.with_music_exclusion(queued.exclude_music_from);
+                let child =
+                    child.with_root_policy(queued.automatic_root, queued.exclude_music_from);
                 pending.push((child, child_external));
                 if !published_child {
                     published_child = self.publish_dirs(&mut pending);
@@ -639,7 +658,9 @@ struct SearchConfig {
     worker_count: usize,
     is_external_mount: fn(&Path) -> bool,
     #[cfg(target_os = "macos")]
-    implicit_music_exclusion: Option<(usize, MusicExclusion)>,
+    root_policy: RootPolicy,
+    #[cfg(target_os = "macos")]
+    explicit_root_count: usize,
 }
 
 impl SearchConfig {
@@ -652,7 +673,9 @@ impl SearchConfig {
                 .clamp(1, 16),
             is_external_mount: mount::is_external_mount,
             #[cfg(target_os = "macos")]
-            implicit_music_exclusion: None,
+            root_policy: RootPolicy::default(),
+            #[cfg(target_os = "macos")]
+            explicit_root_count: usize::MAX,
         }
     }
 }
@@ -706,8 +729,35 @@ impl Search {
         Self::start_remaining(query, roots, startup_cancel, filter, None, cache)
     }
 
+    /// Starts a search of explicit macOS roots with the Photos library setting.
+    #[cfg(target_os = "macos")]
+    pub fn start_filtered_with_photos(
+        query: SearchQuery,
+        roots: Vec<PathBuf>,
+        startup_cancel: Arc<AtomicBool>,
+        filter: FileFilter,
+        cache: Option<DiscoveryCache>,
+        search_inside_photos_libraries: bool,
+    ) -> Self {
+        Self::start_with_config(
+            query,
+            roots,
+            startup_cancel,
+            filter,
+            None,
+            SearchConfig {
+                discovery_cache: cache,
+                root_policy: RootPolicy {
+                    search_inside_photos_libraries,
+                    ..RootPolicy::default()
+                },
+                ..SearchConfig::from_env()
+            },
+        )
+    }
+
     /// Starts a search of the platform default roots and any user-selected roots.
-    /// Automatic macOS traversal skips the current user's Music directory.
+    /// Automatic macOS traversal skips the current user's Music directory and Photos library contents.
     pub fn start_default_filtered(
         query: SearchQuery,
         additional_roots: Vec<PathBuf>,
@@ -719,32 +769,81 @@ impl Search {
 
     pub fn start_default_filtered_cached(
         query: SearchQuery,
-        mut additional_roots: Vec<PathBuf>,
+        additional_roots: Vec<PathBuf>,
         startup_cancel: Arc<AtomicBool>,
         filter: FileFilter,
         cache: Option<DiscoveryCache>,
     ) -> Self {
+        Self::start_default_with_config(
+            query,
+            additional_roots,
+            startup_cancel,
+            filter,
+            SearchConfig {
+                discovery_cache: cache,
+                ..SearchConfig::from_env()
+            },
+        )
+    }
+
+    /// Starts a search of automatic and explicit macOS roots with the Photos library setting.
+    #[cfg(target_os = "macos")]
+    pub fn start_default_filtered_with_photos(
+        query: SearchQuery,
+        additional_roots: Vec<PathBuf>,
+        startup_cancel: Arc<AtomicBool>,
+        filter: FileFilter,
+        cache: Option<DiscoveryCache>,
+        search_inside_photos_libraries: bool,
+    ) -> Self {
+        Self::start_default_with_config(
+            query,
+            additional_roots,
+            startup_cancel,
+            filter,
+            SearchConfig {
+                discovery_cache: cache,
+                root_policy: RootPolicy {
+                    search_inside_photos_libraries,
+                    ..RootPolicy::default()
+                },
+                ..SearchConfig::from_env()
+            },
+        )
+    }
+
+    fn start_default_with_config(
+        query: SearchQuery,
+        mut additional_roots: Vec<PathBuf>,
+        startup_cancel: Arc<AtomicBool>,
+        filter: FileFilter,
+        config: SearchConfig,
+    ) -> Self {
         #[cfg(target_os = "macos")]
-        let Some((home, exclusion)) = macos_roots::automatic_search_home(&startup_cancel) else {
-            return Self::start_filtered(query, additional_roots, startup_cancel, filter);
+        let Some((home, root_policy)) = config.root_policy.automatic_search_home(&startup_cancel) else {
+            return Self::start_with_config(
+                query,
+                additional_roots,
+                startup_cancel,
+                filter,
+                None,
+                config,
+            );
         };
         #[cfg(not(target_os = "macos"))]
         let home = search_home();
+        #[cfg(target_os = "macos")]
+        let config = SearchConfig {
+            root_policy,
+            explicit_root_count: additional_roots.len(),
+            ..config
+        };
         let defaults = discover_roots(
             &startup_cancel,
             &home,
             #[cfg(target_os = "macos")]
-            exclusion,
+            config.root_policy,
         );
-        let config = SearchConfig {
-            discovery_cache: cache,
-            ..SearchConfig::from_env()
-        };
-        #[cfg(target_os = "macos")]
-        let config = SearchConfig {
-            implicit_music_exclusion: Some((additional_roots.len(), exclusion)),
-            ..config
-        };
         // Queue user-selected roots first so an overlapping default root
         // cannot override their traversal policy.
         additional_roots.extend(defaults);
@@ -793,7 +892,9 @@ impl Search {
             worker_count,
             is_external_mount,
             #[cfg(target_os = "macos")]
-            implicit_music_exclusion,
+            root_policy,
+            #[cfg(target_os = "macos")]
+            mut explicit_root_count,
         } = config;
         let roots = if query.error().is_some() {
             Vec::new()
@@ -822,22 +923,14 @@ impl Search {
         let mut local_queue = BinaryHeap::new();
         let mut external_queue = BinaryHeap::new();
         #[cfg(target_os = "macos")]
-        let mut implicit_music_exclusion = implicit_music_exclusion;
-        #[cfg(target_os = "macos")]
         let mut explicit_root_paths = HashSet::new();
         for path in roots {
             #[cfg(target_os = "macos")]
-            let exclude_music_from =
-                implicit_music_exclusion
-                    .as_mut()
-                    .and_then(|(remaining, home)| {
-                        if *remaining == 0 {
-                            Some(*home)
-                        } else {
-                            *remaining -= 1;
-                            None
-                        }
-                    });
+            let automatic_root = {
+                let automatic = explicit_root_count == 0;
+                explicit_root_count = explicit_root_count.saturating_sub(1);
+                automatic
+            };
             if startup_cancel.load(Ordering::Relaxed) {
                 break;
             }
@@ -847,14 +940,13 @@ impl Search {
                 path
             };
             #[cfg(target_os = "macos")]
-            let resolved = match exclude_music_from {
-                Some(exclusion) => {
-                    let Some(resolved) = exclusion.resolve_directory(&path, &startup_cancel) else {
-                        continue;
-                    };
-                    resolved
-                }
-                None => path.clone(),
+            let resolved = if automatic_root {
+                let Some(resolved) = root_policy.resolve_directory(&path, &startup_cancel) else {
+                    continue;
+                };
+                resolved
+            } else {
+                path.clone()
             };
             #[cfg(not(target_os = "macos"))]
             let resolved = &path;
@@ -869,11 +961,7 @@ impl Search {
                 break;
             }
             #[cfg(target_os = "macos")]
-            let metadata_path = if exclude_music_from.is_some() {
-                &canonical
-            } else {
-                &path
-            };
+            let metadata_path = if automatic_root { &canonical } else { &path };
             #[cfg(not(target_os = "macos"))]
             let metadata_path = &path;
             let (system_attribute, modified) =
@@ -885,19 +973,20 @@ impl Search {
             let queued = {
                 // A prequeued default descendant can otherwise prevent an
                 // explicit ancestor from reaching the same directory.
-                let exclusion = if let Some(exclusion) = exclude_music_from {
-                    (!queued
-                        .canonical
-                        .ancestors()
-                        .any(|path| explicit_root_paths.contains(path)))
-                    .then_some(exclusion)
+                let exclusion = if automatic_root {
+                    root_policy.music.filter(|_| {
+                        !queued
+                            .canonical
+                            .ancestors()
+                            .any(|path| explicit_root_paths.contains(path))
+                    })
                 } else {
-                    if implicit_music_exclusion.is_some() {
+                    if root_policy.music.is_some() {
                         explicit_root_paths.insert(queued.canonical.clone());
                     }
                     None
                 };
-                queued.with_music_exclusion(exclusion)
+                queued.with_root_policy(automatic_root, exclusion)
             };
             if is_external {
                 external_queue.push(queued);
@@ -925,6 +1014,8 @@ impl Search {
                 let ctx = ScanContext {
                     query: &query,
                     filter,
+                    #[cfg(target_os = "macos")]
+                    root_policy,
                     previews: previews.as_deref(),
                     discovery_sample: discovery_sample.as_ref(),
                     discovery_hints: discovery_hints.as_deref(),
@@ -1170,13 +1261,17 @@ mod tests {
         match std::env::var(CASE).as_deref() {
             Ok("account") => {
                 let cancel = AtomicBool::new(false);
-                let (home, _) = macos_roots::automatic_search_home(&cancel).unwrap();
+                let (home, _) = RootPolicy::default()
+                    .automatic_search_home(&cancel)
+                    .unwrap();
                 assert!(home.is_absolute());
                 assert!(home.is_dir());
             }
             Ok("invalid") => {
                 let cancel = Arc::new(AtomicBool::new(false));
-                assert!(macos_roots::automatic_search_home(&cancel).is_none());
+                assert!(RootPolicy::default()
+                    .automatic_search_home(&cancel)
+                    .is_none());
                 assert!(default_roots_with_cancel(&cancel).is_empty());
 
                 let directory = private_temp_dir();
@@ -1255,7 +1350,11 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let exclusion = MusicExclusion::for_home(&home).unwrap();
         let config = format!("~/Documents\n~/Documents/*\n{}/*", volumes.display());
-        let roots = discover_config_roots(&config, &cancel, &home, exclusion);
+        let policy = RootPolicy {
+            music: Some(exclusion),
+            ..RootPolicy::default()
+        };
+        let roots = discover_config_roots(&config, &cancel, &home, policy);
         assert_eq!(roots, [volumes.join("ProjectMusic")]);
 
         let start = |roots, explicit_roots| {
@@ -1266,7 +1365,8 @@ mod tests {
                 FileFilter::All,
                 None,
                 SearchConfig {
-                    implicit_music_exclusion: Some((explicit_roots, exclusion)),
+                    root_policy: policy,
+                    explicit_root_count: explicit_roots,
                     ..SearchConfig::from_env()
                 },
             )
@@ -1305,7 +1405,11 @@ mod tests {
                 filter,
                 None,
                 SearchConfig {
-                    implicit_music_exclusion: Some((explicit_roots, home_identity)),
+                    root_policy: RootPolicy {
+                        music: Some(home_identity),
+                        ..RootPolicy::default()
+                    },
+                    explicit_root_count: explicit_roots,
                     ..SearchConfig::from_env()
                 },
             )
@@ -1329,6 +1433,130 @@ mod tests {
             let mut names = collect_names(&search);
             names.sort();
             assert_eq!(names, ["music-private.app", "music-public.app"]);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_automatic_roots_apply_photos_policy_without_a_home_directory() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = private_temp_dir();
+        let root = fixture.path();
+        let photos = root.join("Pictures.PhOtOsLiBrArY");
+        let originals = photos.join("originals");
+        let public = root.join("public");
+        fs::create_dir_all(&originals).unwrap();
+        fs::create_dir(&public).unwrap();
+        symlink("Pictures.PhOtOsLiBrArY", root.join("relative-alias")).unwrap();
+        symlink(root.join("relative-alias/originals"), root.join("alias")).unwrap();
+        symlink(&public, root.join("alias.photoslibrary")).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let config = format!(
+            "{}/*\n{}/*\n{}/*\n{}",
+            root.display(),
+            photos.display(),
+            root.join("relative-alias").display(),
+            originals.display(),
+        );
+        let missing_home = root.join("missing-home");
+        fs::write(originals.join("private-marker"), []).unwrap();
+        let policy = RootPolicy::default();
+        assert_eq!(
+            discover_config_roots(&config, &cancel, &missing_home, policy),
+            [public]
+        );
+        assert!(discover_config_roots("", &cancel, &root.join("alias"), policy).is_empty());
+        let search = Search::start_with_config(
+            SearchQuery::parse("private-marker"),
+            vec![root.join("alias")],
+            Arc::new(AtomicBool::new(false)),
+            FileFilter::All,
+            None,
+            SearchConfig {
+                root_policy: policy,
+                explicit_root_count: 0,
+                ..SearchConfig::from_env()
+            },
+        );
+        assert!(collect_names(&search).is_empty());
+
+        let include = RootPolicy {
+            search_inside_photos_libraries: true,
+            ..policy
+        };
+        let roots = discover_config_roots(&config, &cancel, &missing_home, include);
+        for path in [
+            photos,
+            originals,
+            root.join("alias"),
+            root.join("alias.photoslibrary"),
+        ] {
+            assert!(roots.contains(&path), "{}", path.display());
+        }
+        assert_eq!(
+            discover_config_roots("", &cancel, &root.join("alias"), include),
+            [root.join("alias")]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_search_prunes_photos_contents_and_uses_live_results_after_an_opt_in() {
+        let fixture = private_temp_dir();
+        let root = fixture.path();
+        let photos = root.join("marker-library.PhOtOsLiBrArY");
+        let originals = photos.join("originals");
+        let alias = root.join("originals-alias");
+        fs::create_dir_all(originals.join("marker-private.app")).unwrap();
+        fs::create_dir(root.join("marker-public.app")).unwrap();
+        std::os::unix::fs::symlink(&originals, &alias).unwrap();
+
+        let cache = DiscoveryCache::default();
+        let start = |query, roots, filter, include| {
+            let search = Search::start_filtered_with_photos(
+                SearchQuery::parse(query),
+                roots,
+                Arc::new(AtomicBool::new(false)),
+                filter,
+                Some(cache.clone()),
+                include,
+            );
+            let mut names = collect_names(&search);
+            names.sort();
+            names
+        };
+        assert!(start("", vec![root.to_owned()], FileFilter::All, true)
+            .iter()
+            .any(|name| name == "marker-private.app"));
+        assert_eq!(
+            start("marker", vec![root.to_owned()], FileFilter::All, false),
+            ["marker-library.PhOtOsLiBrArY", "marker-public.app"]
+        );
+        assert_eq!(
+            start(
+                "marker",
+                vec![root.to_owned()],
+                FileFilter::MacBundles,
+                false
+            ),
+            ["marker-public.app"]
+        );
+        assert_eq!(
+            start(
+                "marker",
+                vec![root.to_owned()],
+                FileFilter::MacBundles,
+                true
+            ),
+            ["marker-private.app", "marker-public.app"]
+        );
+        for explicit in [photos, originals, alias] {
+            assert_eq!(
+                start("marker", vec![explicit], FileFilter::All, false),
+                ["marker-private.app"]
+            );
         }
     }
 
@@ -1395,12 +1623,10 @@ mod tests {
             FileFilter::All,
             None,
             SearchConfig {
-                discovery_cache: None,
                 priority_context: ctx,
                 worker_count: 1,
                 is_external_mount: mount::is_external_mount,
-                #[cfg(target_os = "macos")]
-                implicit_music_exclusion: None,
+                ..SearchConfig::from_env()
             },
         ));
         assert_eq!(
@@ -1487,12 +1713,9 @@ mod tests {
             FileFilter::All,
             None,
             SearchConfig {
-                discovery_cache: None,
-                priority_context: Arc::new(priority::PriorityContext::from_env()),
                 worker_count,
                 is_external_mount,
-                #[cfg(target_os = "macos")]
-                implicit_music_exclusion: None,
+                ..SearchConfig::from_env()
             },
         )
     }
@@ -1614,6 +1837,8 @@ mod tests {
         let ctx = ScanContext {
             query: &SearchQuery::parse("match"),
             filter: FileFilter::All,
+            #[cfg(target_os = "macos")]
+            root_policy: RootPolicy::default(),
             previews: None,
             discovery_sample: None,
             discovery_hints: None,
