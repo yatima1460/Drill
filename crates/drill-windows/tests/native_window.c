@@ -591,13 +591,18 @@ static LRESULT wait_tree_caret(HWND tree, LRESULT previous) {
     return 0;
 }
 
+static LRESULT require_expanded_child(HWND tree, LRESULT item) {
+    REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)item, TVIS_EXPANDED) & TVIS_EXPANDED);
+    LRESULT child = message(tree, TVM_GETNEXTITEM, TVGN_CHILD, item);
+    REQUIRE(child);
+    return child;
+}
+
 static void require_fresh_branches_open(HWND tree) {
     LRESULT item = message(tree, TVM_GETNEXTITEM, TVGN_ROOT, 0);
     REQUIRE(item);
     for (;;) {
-        REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)item, TVIS_EXPANDED) & TVIS_EXPANDED);
-        LRESULT child = message(tree, TVM_GETNEXTITEM, TVGN_CHILD, item);
-        REQUIRE(child);
+        LRESULT child = require_expanded_child(tree, item);
         LRESULT sibling = message(tree, TVM_GETNEXTITEM, TVGN_NEXT, child);
         if (sibling) {
             REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)child, TVIS_EXPANDED) & TVIS_EXPANDED);
@@ -612,9 +617,8 @@ static LRESULT require_open_matching_folder(HWND tree) {
     LRESULT item = message(tree, TVM_GETNEXTITEM, TVGN_ROOT, 0);
     REQUIRE(item);
     for (;;) {
-        REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)item, TVIS_EXPANDED) & TVIS_EXPANDED);
-        LRESULT child = message(tree, TVM_GETNEXTITEM, TVGN_CHILD, item);
-        REQUIRE(child && !message(tree, TVM_GETNEXTITEM, TVGN_NEXT, child));
+        LRESULT child = require_expanded_child(tree, item);
+        REQUIRE(!message(tree, TVM_GETNEXTITEM, TVGN_NEXT, child));
         if (!message(tree, TVM_GETNEXTITEM, TVGN_CHILD, child)) return item;
         item = child;
     }
