@@ -27,7 +27,7 @@ fn hit(rank: MatchKind, path: impl Into<PathBuf>, directory: bool) -> Hit {
 fn snapshot(tree: &mut Tree, rows: &Rows) -> Vec<(String, DrillTreeNode)> {
     (0..tree.sync(rows))
         .map(|index| {
-            let node = tree.node(index).unwrap();
+            let node = tree.node(rows, index).unwrap();
             // SAFETY: the snapshot owns this string while copying it.
             let name = unsafe { CStr::from_ptr(node.name) };
             (name.to_str().unwrap().to_owned(), node)
@@ -36,7 +36,7 @@ fn snapshot(tree: &mut Tree, rows: &Rows) -> Vec<(String, DrillTreeNode)> {
 }
 
 #[test]
-fn streaming_and_sort_change_sibling_order_while_preserving_node_and_row_identity() {
+fn streaming_keeps_node_indices_and_sort_preserves_node_and_row_identity() {
     use MatchKind::{Exact, Partial};
 
     let mut rows = Rows::new();
@@ -60,28 +60,34 @@ fn streaming_and_sort_change_sibling_order_while_preserving_node_and_row_identit
     assert_ne!(beta_file.id, alpha_file.id);
     assert!(rows.select(beta_file.row_id));
 
+    let order_revision = rows.order_revision();
     rows.append(vec![
         hit(Exact, "alpha/new.txt", false),
         hit(Partial, "beta", true),
     ]);
+    assert_eq!(rows.order_revision(), order_revision);
     let streamed = snapshot(&mut tree, &rows);
     assert_eq!(
         streamed
             .iter()
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>(),
-        ["alpha", "new.txt", "same.txt", "beta", "same.txt"]
+        ["beta", "same.txt", "alpha", "same.txt", "new.txt"]
     );
-    assert_eq!(streamed[0].1.id, alpha.id);
-    assert_eq!(streamed[2].1.id, alpha_file.id);
-    let promoted = &streamed[3].1;
+    assert_eq!(streamed[2].1.id, alpha.id);
+    assert_eq!(streamed[3].1.id, alpha_file.id);
+    assert_eq!(streamed[4].1.parent_id, alpha.id);
+    let promoted = &streamed[0].1;
     assert_eq!(promoted.id, beta.id);
     assert_eq!(Some(promoted.row_id), rows.id(promoted.row_index));
     assert!(rows.get(promoted.row_id).unwrap().hit.entry.is_dir);
-    assert_eq!(streamed[4].1.id, beta_file.id);
+    assert_eq!(tree.row_node(&rows, 3).unwrap().id, promoted.id);
+    assert_eq!(streamed[1].1.id, beta_file.id);
+    assert_eq!(streamed[1].1.row_index, 1);
 
     rows.sort(Column::Name);
     rows.sort(Column::Name);
+    assert_ne!(rows.order_revision(), order_revision);
     let sorted = snapshot(&mut tree, &rows);
     assert_eq!(sorted[0].1.id, beta.id);
     assert_eq!(sorted[1].1.id, beta_file.id);
@@ -94,6 +100,54 @@ fn streaming_and_sort_change_sibling_order_while_preserving_node_and_row_identit
         rows.selected.and_then(|index| rows.id(index)),
         Some(beta_file.row_id)
     );
+}
+
+#[test]
+fn append_after_an_explicit_sort_keeps_the_existing_snapshot_prefix() {
+    let mut rows = Rows::new();
+    let mut tree = Tree::default();
+    let rank = MatchKind::Partial;
+    rows.append(vec![hit(rank, "z/x", false), hit(rank, "a/b", false)]);
+    rows.sort(Column::Name);
+    let sorted = snapshot(&mut tree, &rows);
+    assert_eq!(sorted[0].0, "a");
+    rows.append(vec![hit(rank, "a/a", false), hit(rank, "m/n", false)]);
+    let streamed = snapshot(&mut tree, &rows);
+    for (old, current) in sorted.iter().zip(&streamed) {
+        assert_eq!(old.1.id, current.1.id);
+        assert_eq!(old.1.parent_id, current.1.parent_id);
+    }
+    assert_eq!(streamed[4].0, "a");
+    assert_eq!(streamed[4].1.parent_id, sorted[0].1.id);
+    assert_eq!(streamed[4].1.row_index, 0);
+    assert_eq!(streamed[5].0, "m");
+    assert_eq!(streamed[6].1.parent_id, streamed[5].1.id);
+}
+
+#[test]
+fn reset_frees_materialized_paths_and_keeps_allocated_ids_retired() {
+    use crate::model::Model;
+    use std::time::Instant;
+
+    let root = crate::test_directory::private_temp_dir();
+    let mut model = Model::new(Some(root.path().to_owned()));
+    model
+        .rows
+        .append(vec![hit(MatchKind::Partial, "folder/match", false)]);
+    let old = snapshot(&mut model.tree, &model.rows);
+    model.query("next", false, Instant::now());
+    assert_eq!(model.tree.paths.capacity(), 0);
+    assert_eq!(model.tree.nodes.capacity(), 0);
+    assert_eq!(model.tree.order.capacity(), 0);
+    assert_eq!(model.tree.row_nodes.capacity(), 0);
+    model
+        .rows
+        .append(vec![hit(MatchKind::Partial, "folder/match", false)]);
+    let next = snapshot(&mut model.tree, &model.rows);
+    assert_eq!(old.len(), next.len());
+    assert!(old
+        .iter()
+        .all(|(_, old)| next.iter().all(|(_, new)| old.id < new.id)));
 }
 
 #[test]

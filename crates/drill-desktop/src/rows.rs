@@ -84,6 +84,7 @@ pub(super) struct Row {
     pub hit: Hit,
     display: OnceCell<Display>,
     folded_name: OnceCell<String>,
+    rank_index: usize,
 }
 
 impl Row {
@@ -127,6 +128,11 @@ struct Sort {
 }
 
 impl Sort {
+    fn compare_slots(self, entries: &[Row], a: usize, b: usize) -> Ordering {
+        self.compare(&entries[a], &entries[b])
+            .then_with(|| a.cmp(&b))
+    }
+
     fn compare(self, a: &Row, b: &Row) -> Ordering {
         let (x, y) = (&a.hit.entry, &b.hit.entry);
         let order = match self.column {
@@ -149,6 +155,7 @@ impl Sort {
 pub(super) struct Rows {
     first_id: u64,
     revision: u64,
+    order_revision: u64,
     entries: Vec<Row>,
     order: Vec<usize>,
     exact_count: usize,
@@ -162,6 +169,7 @@ impl Rows {
         Self {
             first_id: 1,
             revision: 1,
+            order_revision: 1,
             entries: Vec::new(),
             order: Vec::new(),
             exact_count: 0,
@@ -173,6 +181,7 @@ impl Rows {
 
     pub fn clear(&mut self) {
         self.revision += 1;
+        self.order_revision += 1;
         self.first_id += self.entries.len() as u64;
         self.entries.clear();
         self.order.clear();
@@ -187,6 +196,10 @@ impl Rows {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn order_revision(&self) -> u64 {
+        self.order_revision
     }
 
     pub fn first_id(&self) -> u64 {
@@ -217,10 +230,29 @@ impl Rows {
         self.entries.get(self.slot(id)?)
     }
 
+    pub fn index_of(&self, id: u64) -> Option<usize> {
+        let slot = self.slot(id)?;
+        Some(self.index_of_slot(slot))
+    }
+
+    fn index_of_slot(&self, slot: usize) -> usize {
+        if let Some(sort) = self.sort {
+            return self
+                .order
+                .binary_search_by(|&other| sort.compare_slots(&self.entries, other, slot))
+                .expect("every live row is in display order");
+        }
+        let row = &self.entries[slot];
+        let start = match row.hit.rank {
+            MatchKind::Exact => 0,
+            MatchKind::Prefix => self.exact_count,
+            MatchKind::Partial => self.exact_count + self.prefix_count,
+        };
+        start + row.rank_index
+    }
+
     pub fn select(&mut self, id: u64) -> bool {
-        let selection = self
-            .slot(id)
-            .and_then(|slot| self.order.iter().position(|&i| i == slot));
+        let selection = self.index_of(id);
         if selection == self.selected {
             return false;
         }
@@ -230,15 +262,16 @@ impl Rows {
 
     pub fn sort(&mut self, column: Column) {
         self.revision += 1;
+        self.order_revision += 1;
         let sort = Sort {
             column,
             ascending: !self.sort.is_some_and(|s| s.column == column && s.ascending),
         };
         let selected = self.selected.map(|i| self.order[i]);
         self.order
-            .sort_unstable_by(|&a, &b| sort.compare(&self.entries[a], &self.entries[b]));
-        self.selected = selected.and_then(|slot| self.order.iter().position(|&i| i == slot));
+            .sort_unstable_by(|&a, &b| sort.compare_slots(&self.entries, a, b));
         self.sort = Some(sort);
+        self.selected = selected.map(|slot| self.index_of_slot(slot));
     }
 
     pub fn append(&mut self, batch: Vec<Hit>) {
@@ -251,12 +284,13 @@ impl Rows {
             hit,
             display: OnceCell::new(),
             folded_name: OnceCell::new(),
+            rank_index: 0,
         }));
         let indices = first..self.entries.len();
         if let Some(sort) = self.sort {
             let selected = self.selected.map(|i| self.order[i]);
             let mut incoming: Vec<_> = indices.collect();
-            let cmp = |a: usize, b: usize| sort.compare(&self.entries[a], &self.entries[b]);
+            let cmp = |a: usize, b: usize| sort.compare_slots(&self.entries, a, b);
             incoming.sort_unstable_by(|&a, &b| cmp(a, b));
             let mut merged = Vec::with_capacity(self.order.len() + incoming.len());
             let mut old = self.order.as_slice();
@@ -268,15 +302,20 @@ impl Rows {
             }
             merged.extend_from_slice(old);
             self.order = merged;
-            self.selected = selected.and_then(|slot| self.order.iter().position(|&i| i == slot));
+            self.selected = selected.map(|slot| self.index_of_slot(slot));
         } else {
             let (mut exact, mut prefix, mut partial) = (Vec::new(), Vec::new(), Vec::new());
             for i in indices {
-                match self.entries[i].hit.rank {
-                    MatchKind::Exact => exact.push(i),
-                    MatchKind::Prefix => prefix.push(i),
-                    MatchKind::Partial => partial.push(i),
-                }
+                let row = &mut self.entries[i];
+                let (ranked, previous_count) = match row.hit.rank {
+                    MatchKind::Exact => (&mut exact, self.exact_count),
+                    MatchKind::Prefix => (&mut prefix, self.prefix_count),
+                    MatchKind::Partial => {
+                        (&mut partial, first - self.exact_count - self.prefix_count)
+                    }
+                };
+                row.rank_index = previous_count + ranked.len();
+                ranked.push(i);
             }
             let (range, selected) = exact_batch(self.exact_count, self.selected, exact.len());
             self.order.splice(range.start..range.start, exact);

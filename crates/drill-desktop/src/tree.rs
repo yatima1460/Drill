@@ -16,7 +16,6 @@ struct Node {
     parent: Option<usize>,
     name: CString,
     row_id: u64,
-    row_index: usize,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -30,12 +29,12 @@ struct Links {
 #[derive(Default)]
 pub(super) struct Tree {
     revision: u64,
+    order_revision: u64,
     first_row_id: u64,
     id_offset: u64,
     nodes: Vec<Node>,
     paths: HashMap<PathBuf, usize>,
     row_nodes: Vec<usize>,
-    links: Vec<Links>,
     order: Vec<usize>,
 }
 
@@ -44,16 +43,20 @@ impl Tree {
         self.revision
     }
 
+    pub fn reset(&mut self) {
+        *self = Self {
+            id_offset: self.id_offset + self.nodes.len() as u64,
+            ..Self::default()
+        };
+    }
+
     pub fn sync(&mut self, rows: &Rows) -> usize {
         if self.revision == rows.revision() {
             return self.order.len();
         }
         if self.first_row_id != rows.first_id() {
+            self.reset();
             self.first_row_id = rows.first_id();
-            self.id_offset += self.nodes.len() as u64;
-            self.nodes.clear();
-            self.paths.clear();
-            self.row_nodes.clear();
         }
         for (slot, row) in rows.entries().iter().enumerate().skip(self.row_nodes.len()) {
             let entry = &row.hit.entry;
@@ -66,7 +69,10 @@ impl Tree {
             self.nodes[index].row_id = self.first_row_id + slot as u64;
             self.row_nodes.push(index);
         }
-        self.order_nodes(rows);
+        if self.order_revision != rows.order_revision() {
+            self.order_nodes(rows);
+            self.order_revision = rows.order_revision();
+        }
         self.revision = rows.revision();
         self.order.len()
     }
@@ -103,8 +109,8 @@ impl Tree {
             parent,
             name: text(name.to_string_lossy().into_owned()),
             row_id: 0,
-            row_index: usize::MAX,
         });
+        self.order.push(index);
         index
     }
 
@@ -113,19 +119,17 @@ impl Tree {
         // in order and link each node on its first encounter, so a group is
         // positioned by its earliest hit, including an actionable group row.
         let root = self.nodes.len();
-        self.links.resize(root + 1, Links::default());
-        self.links.fill(Links::default());
-        self.links[root].seen = true;
-        for (row_index, &slot) in rows.displayed_slots().iter().enumerate() {
+        let mut links = vec![Links::default(); root + 1];
+        links[root].seen = true;
+        for &slot in rows.displayed_slots() {
             let mut index = self.row_nodes[slot];
-            self.nodes[index].row_index = row_index;
-            while !self.links[index].seen {
-                self.links[index].seen = true;
+            while !links[index].seen {
+                links[index].seen = true;
                 let parent = self.nodes[index].parent.unwrap_or(root);
-                if let Some(previous) = self.links[parent].last_child.replace(index) {
-                    self.links[previous].next_sibling = Some(index);
+                if let Some(previous) = links[parent].last_child.replace(index) {
+                    links[previous].next_sibling = Some(index);
                 } else {
-                    self.links[parent].first_child = Some(index);
+                    links[parent].first_child = Some(index);
                 }
                 index = parent;
             }
@@ -133,30 +137,39 @@ impl Tree {
 
         self.order.clear();
         let mut siblings = Vec::new();
-        let mut next = self.links[root].first_child;
+        let mut next = links[root].first_child;
         while let Some(index) = next {
             self.order.push(index);
-            let links = self.links[index];
-            if let Some(child) = links.first_child {
-                siblings.extend(links.next_sibling);
+            let link = links[index];
+            if let Some(child) = link.first_child {
+                siblings.extend(link.next_sibling);
                 next = Some(child);
             } else {
-                next = links.next_sibling.or_else(|| siblings.pop());
+                next = link.next_sibling.or_else(|| siblings.pop());
             }
         }
     }
 
-    pub fn node(&self, index: usize) -> Option<DrillTreeNode> {
+    pub fn node(&self, rows: &Rows, index: usize) -> Option<DrillTreeNode> {
         let &slot = self.order.get(index)?;
+        Some(self.native_node(rows, slot))
+    }
+
+    pub fn row_node(&self, rows: &Rows, insertion_index: usize) -> Option<DrillTreeNode> {
+        let &slot = self.row_nodes.get(insertion_index)?;
+        Some(self.native_node(rows, slot))
+    }
+
+    fn native_node(&self, rows: &Rows, slot: usize) -> DrillTreeNode {
         let node = &self.nodes[slot];
         let id = |slot: usize| self.id_offset + slot as u64 + 1;
-        Some(DrillTreeNode {
+        DrillTreeNode {
             id: id(slot),
             parent_id: node.parent.map_or(0, id),
             row_id: node.row_id,
-            row_index: node.row_index,
+            row_index: rows.index_of(node.row_id).unwrap_or(usize::MAX),
             name: node.name.as_ptr(),
-        })
+        }
     }
 }
 

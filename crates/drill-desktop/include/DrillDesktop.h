@@ -43,12 +43,18 @@ void drill_model_set_page_size(DrillModel *, uint32_t limit);
 void drill_sort(DrillModel *, unsigned column);
 void drill_select(DrillModel *, uint64_t id); /* 0 clears selection */
 uint64_t drill_row_id(const DrillModel *, size_t index); /* 0 if absent */
+size_t drill_row_index(const DrillModel *, uint64_t id); /* SIZE_MAX if absent */
 bool drill_row(const DrillModel *, uint64_t id, DrillRow *out);
 uint64_t drill_tree_revision(const DrillModel *); /* result changes only */
-/* Prepare the tree for the current result revision. Read nodes in preorder.
- * A node ID remains stable until a new query replaces the results. */
+uint64_t drill_tree_order_revision(const DrillModel *); /* explicit sort or reset */
+/* Prepare the tree for the current result revision. Parents precede children
+ * and siblings follow display order. Node indices are append-only until a sort
+ * or query reset. Node IDs remain stable until a new query replaces the results. */
 size_t drill_tree_node_count(DrillModel *);
 bool drill_tree_node(const DrillModel *, size_t index, DrillTreeNode *out);
+/* Read an actionable node in row insertion order, including a folder
+ * promoted from a synthetic node in an earlier batch. */
+bool drill_tree_row_node(const DrillModel *, size_t insertion_index, DrillTreeNode *out);
 /* 32x32 straight RGBA. 1 ready, 0 pending, -1 use platform fallback. */
 int drill_embedded_icon(DrillModel *, uint64_t id, bool exe, bool appimage, uint8_t rgba[4096]);
 /* Implemented by the target SDK adapter. Model remains owned by Rust. */

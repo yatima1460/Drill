@@ -109,6 +109,7 @@ impl Model {
         }
         self.phase = Phase::Debouncing(now + DEBOUNCE);
         self.rows.clear();
+        self.tree.reset();
         self.icons.clear();
         self.icon_revision += 1;
         self.page_start = 0;
