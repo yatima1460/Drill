@@ -103,6 +103,11 @@ static void switch_view(DrillWindow *ui, enum DrillMenuCommand view) {
     int index = model_index <= INT_MAX ? (int)model_index : -1;
     if (ui->view == MENU_TABLE) {
         for (int i = 0; i < 4; ++i) ui->table_widths[i] = ListView_GetColumnWidth(ui->table, i);
+    } else if (ui->view == MENU_TREE) {
+        // The common control may move the caret during collapse without
+        // sending a selection notification. Read its final position here.
+        DrillTreeSlot *caret = tree_slot(ui, TreeView_GetSelection(ui->tree));
+        ui->tree_hidden_id = caret && !caret->row ? ui->selected_id : 0;
     }
     ui->syncing = true;
     ui->press_id = 0;

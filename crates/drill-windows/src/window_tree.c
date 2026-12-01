@@ -266,8 +266,8 @@ static LRESULT tree_notify(DrillWindow *ui, NMHDR *note) {
     switch (note->code) {
     case TVN_SELCHANGEDW:
         if (!ui->syncing) {
-            LPARAM key = ((NMTREEVIEWW *)note)->itemNew.lParam;
-            DrillTreeSlot *slot = key > 0 && (size_t)key <= ui->tree_capacity ? &ui->tree_slots[key] : NULL;
+            HTREEITEM item = ((NMTREEVIEWW *)note)->itemNew.hItem;
+            DrillTreeSlot *slot = tree_slot(ui, item);
             if (slot && !slot->row) {
                 // A synthetic caret controls disclosure. The last result stays
                 // selected in the model for another view, with no file actions here.
