@@ -591,6 +591,23 @@ static LRESULT wait_tree_caret(HWND tree, LRESULT previous) {
     return 0;
 }
 
+static void require_fresh_branches_open(HWND tree) {
+    LRESULT item = message(tree, TVM_GETNEXTITEM, TVGN_ROOT, 0);
+    REQUIRE(item);
+    for (;;) {
+        REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)item, TVIS_EXPANDED) & TVIS_EXPANDED);
+        LRESULT child = message(tree, TVM_GETNEXTITEM, TVGN_CHILD, item);
+        REQUIRE(child);
+        LRESULT sibling = message(tree, TVM_GETNEXTITEM, TVGN_NEXT, child);
+        if (sibling) {
+            REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)child, TVIS_EXPANDED) & TVIS_EXPANDED);
+            REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)sibling, TVIS_EXPANDED) & TVIS_EXPANDED);
+            return;
+        }
+        item = child;
+    }
+}
+
 static void test_tree_disclosure(void) {
     stage = "opening fresh branches and preserving a selected child under a matching folder";
     for (unsigned i = 0; i < ARRAYSIZE(tree_folders); ++i) {
@@ -610,8 +627,12 @@ static void test_tree_disclosure(void) {
     select_view(3);
     wait_for_focus(edit);
     REQUIRE(!message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0));
+    stage = "checking default expansion of fresh tree branches";
+    require_fresh_branches_open(tree);
+    stage = "moving to the first result under a fresh tree branch";
     key(VK_DOWN, false);
     LRESULT first = wait_tree_caret(tree, 0);
+    stage = "moving to the second result under a fresh tree branch";
     key(VK_DOWN, false);
     LRESULT second = wait_tree_caret(tree, first);
     LRESULT first_parent = message(tree, TVM_GETNEXTITEM, TVGN_PARENT, first);
@@ -623,8 +644,10 @@ static void test_tree_disclosure(void) {
     key('A', true);
     type_text(L"regex:^(Tree Branch A|view-probe-leaf-a\\.txt)$");
     results(2);
+    stage = "moving to the matching tree folder";
     key(VK_DOWN, false);
     LRESULT folder = wait_tree_caret(tree, 0);
+    stage = "moving to the selected child of the matching tree folder";
     key(VK_DOWN, false);
     LRESULT child = wait_tree_caret(tree, folder);
     REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_PARENT, child) == folder);
