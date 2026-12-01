@@ -33,11 +33,6 @@ fn msvc_arch(triple: &str) -> &str {
     }
 }
 
-fn source_name(unit: &str) -> String {
-    let extension = if unit == "window_text" { "cpp" } else { "c" };
-    format!("src/{unit}.{extension}")
-}
-
 fn compile_msvc(host: &str, target: &str, units: &[&str], out: &Path, archive: &Path) {
     let native = host.contains("-windows-");
     let crt = if env::var("CARGO_CFG_TARGET_FEATURE")
@@ -89,9 +84,9 @@ fn compile_msvc(host: &str, target: &str, units: &[&str], out: &Path, archive: &
             output.push(&object);
             run(Command::new(&compiler)
                 .arg(format!("--target={target}"))
-                .args(["/nologo", "/O2", crt, "/c"])
+                .args(["/nologo", "/TC", "/O2", crt, "/c"])
                 .arg(output)
-                .arg(source_name(unit)));
+                .arg(format!("src/{unit}.c")));
             lib.arg(object);
         }
         run(&mut lib);
@@ -153,15 +148,9 @@ fn compile_mingw(host: &str, target: &str, units: &[&str], out: &Path, archive: 
     ar.arg("crs").arg(archive);
     for unit in units {
         let object = out.join(format!("{unit}.o"));
-        let mut command = Command::new(&compiler);
-        if *unit == "window_text" {
-            command.args(["-std=c++17", "-fno-exceptions"]);
-        } else {
-            command.arg("-std=c11");
-        }
-        run(command
-            .args(["-O2", "-c"])
-            .arg(source_name(unit))
+        run(Command::new(&compiler)
+            .args(["-std=c11", "-O2", "-c"])
+            .arg(format!("src/{unit}.c"))
             .arg("-o")
             .arg(&object));
         ar.arg(object);
@@ -190,7 +179,7 @@ fn main() {
         (shell_icons, "file_icon"),
     ] {
         if enabled {
-            println!("cargo:rerun-if-changed={}", source_name(unit));
+            println!("cargo:rerun-if-changed=src/{unit}.c");
             units.push(unit);
         }
     }
@@ -242,6 +231,7 @@ fn main() {
             "src/window_table.c",
             "src/window_tree.c",
             "src/window_text.h",
+            "src/window_dwrite.h",
             "src/window_placement.c",
             "src/window_accessibility.c",
         ] {
@@ -249,7 +239,6 @@ fn main() {
         }
         for library in [
             "shell32", "ole32", "oleaut32", "uuid", "advapi32", "dwmapi", "uxtheme", "dwrite",
-            "d2d1",
         ] {
             println!("cargo:rustc-link-lib={library}");
         }
