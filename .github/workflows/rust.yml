@@ -17,6 +17,11 @@ jobs:
       windows-search: ${{ steps.select.outputs.windows-search }}
       macos: ${{ steps.select.outputs.macos }}
       release: ${{ steps.select.outputs.release }}
+      mutations: ${{ steps.select.outputs.mutations }}
+      proofs: ${{ steps.select.outputs.proofs }}
+      shellcheck: ${{ steps.select.outputs.shellcheck }}
+      offline-source: ${{ steps.select.outputs.offline-source }}
+      website: ${{ steps.select.outputs.website }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -240,9 +245,44 @@ jobs:
         run: .github/ci/ubuntu-apt-get.sh install -y --no-install-recommends wine wine64 xvfb xauth openbox
       - name: Drive the packaged Windows app under Wine
         run: scripts/test-wine-linux.sh "$RUNNER_TEMP/drill-native-window.exe" build/windows/packaged.exe
+  mutations:
+    name: Rust verification
+    needs: platforms
+    if: needs.platforms.outputs.mutations == 'true'
+    uses: ./.github/workflows/verification.yml
+  proofs:
+    name: Rust proofs
+    needs: platforms
+    if: needs.platforms.outputs.proofs == 'true'
+    uses: ./.github/workflows/proofs.yml
+  shellcheck:
+    name: Shell scripts
+    needs: platforms
+    if: needs.platforms.outputs.shellcheck == 'true'
+    uses: ./.github/workflows/source-quality.yml
+  offline-source:
+    name: Offline source bundle
+    needs: platforms
+    if: needs.platforms.outputs.offline-source == 'true'
+    uses: ./.github/workflows/offline-source.yml
+  website:
+    name: Website
+    needs: platforms
+    if: needs.platforms.outputs.website == 'true'
+    uses: ./.github/workflows/website.yml
   # Native jobs wait for the same Linux jobs and allow checks skipped by path routing.
   windows-ui:
-    needs: [platforms, jscpd, linux, windows-cross, merged-main]
+    needs: &linux-checks
+      - platforms
+      - jscpd
+      - linux
+      - windows-cross
+      - merged-main
+      - mutations
+      - proofs
+      - shellcheck
+      - offline-source
+      - website
     if: >-
       ${{ !cancelled() && needs.platforms.result == 'success' &&
           !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
@@ -280,7 +320,7 @@ jobs:
         run: ./scripts/test-native-ui-windows.ps1
   windows-search:
     name: Windows system search
-    needs: [platforms, jscpd, linux, windows-cross, merged-main]
+    needs: *linux-checks
     if: >-
       ${{ !cancelled() && needs.platforms.result == 'success' &&
           !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
@@ -288,7 +328,7 @@ jobs:
     uses: ./.github/workflows/windows-search.yml
   macos:
     name: macOS Swift app
-    needs: [platforms, jscpd, linux, windows-cross, merged-main]
+    needs: *linux-checks
     if: >-
       ${{ !cancelled() && needs.platforms.result == 'success' &&
           !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
@@ -372,8 +412,11 @@ jobs:
   sign-macos:
     needs: [merged-main, jscpd, linux, windows-cross, windows-ui, macos]
     if: >-
-      needs.merged-main.outputs.eligible == 'true' && needs.macos.outputs.stage-id != '' &&
-      (github.run_attempt == 1 || github.triggering_actor == 'yatima1460')
+      ${{ !cancelled() && needs.merged-main.result == 'success' && needs.jscpd.result == 'success' &&
+          needs.linux.result == 'success' && needs.windows-cross.result == 'success' &&
+          needs.windows-ui.result == 'success' && needs.macos.result == 'success' &&
+          needs.merged-main.outputs.eligible == 'true' && needs.macos.outputs.stage-id != '' &&
+          (github.run_attempt == 1 || github.triggering_actor == 'yatima1460') }}
     environment: prod
     outputs:
       signed-id: ${{ steps.signed.outputs.artifact-id }}
@@ -418,7 +461,9 @@ jobs:
           if-no-files-found: error
   release:
     needs: [sign-macos]
-    if: success() && needs.sign-macos.outputs.signed-id != '' && (github.run_attempt == 1 || github.triggering_actor == 'yatima1460')
+    if: >-
+      ${{ !cancelled() && needs.sign-macos.result == 'success' && needs.sign-macos.outputs.signed-id != '' &&
+          (github.run_attempt == 1 || github.triggering_actor == 'yatima1460') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

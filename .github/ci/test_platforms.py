@@ -1,5 +1,5 @@
 import unittest
-from platforms import ALL, DESKTOP, check_outputs, scans_source, select
+from platforms import ALL, DESKTOP, check_outputs, matches_workflow_paths, scans_source, select
 
 
 class PlatformRouting(unittest.TestCase):
@@ -126,6 +126,55 @@ class PlatformRouting(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(check_outputs([path], "pull_request")["windows-search"])
         self.assertFalse(check_outputs([], "workflow_dispatch")["windows-search"])
+
+    def test_workflow_globs_apply_ordered_filters_per_file(self):
+        patterns = ("**/*.sh", "!vendor/**", "vendor/keep.sh")
+        self.assertTrue(matches_workflow_paths("launch.sh", patterns))
+        self.assertTrue(matches_workflow_paths("scripts/nested/launch.sh", patterns))
+        self.assertTrue(matches_workflow_paths("vendor/keep.sh", patterns))
+        self.assertFalse(matches_workflow_paths("vendor/nested/keep.sh", patterns))
+        self.assertFalse(matches_workflow_paths("launch.sh.bak", patterns))
+        self.assertFalse(matches_workflow_paths("docs/deep/asset.svg", ("docs/*.svg",)))
+
+    def test_automatic_linux_checks(self):
+        fixtures = {
+            "Cargo.toml": {"mutations", "offline-source"},
+            "crates/drill-core/src/file_filter.rs": {"mutations", "proofs"},
+            "crates/drill-core/README.md": set(),
+            "crates/drill-swift/Cargo.toml": {"offline-source"},
+            "vendor/jscpd/rust/Cargo.lock": set(),
+            "vendor/other/Cargo.lock": {"offline-source"},
+            "vendor/example/build.sh": set(),
+            "Start Drill.command": {"shellcheck"},
+            "scripts/test-mutants.sh": {"shellcheck", "mutations"},
+            ".github/workflows/source-quality.yml": {"shellcheck"},
+            "docs/index.html": {"website"},
+            "docs/sub/asset.avif": {"website"},
+            "docs/CNAME": {"website"},
+            "docs/sub/robots.txt": set(),
+            "docs/index.markdown": set(),
+            "tools/website-ci/package.json": {"website"},
+        }
+        jobs = {"mutations", "proofs", "shellcheck", "offline-source", "website"}
+        for path, expected in fixtures.items():
+            with self.subTest(path=path):
+                outputs = check_outputs([path], "pull_request")
+                self.assertEqual({job for job in jobs if outputs[job]}, expected)
+        outputs = check_outputs(["vendor/example/build.sh", "scripts/test-mutants.sh"], "pull_request")
+        self.assertTrue(outputs["shellcheck"])
+
+    def test_automatic_linux_checks_on_main(self):
+        self.assertTrue(check_outputs(["tools/website-ci/package.json"], "push")["website"])
+        self.assertTrue(check_outputs(["scripts/example.sh"], "push")["shellcheck"])
+        self.assertFalse(check_outputs(["vendor/example/build.sh"], "push")["shellcheck"])
+        self.assertFalse(check_outputs(["docs/index.html"], "push")["website"])
+        self.assertFalse(check_outputs(["docs/index.html", "tests/native_ui/linux.py"], "push")["website"])
+        self.assertTrue(check_outputs(["docs/index.html", "src/main.rs"], "push")["website"])
+        self.assertTrue(check_outputs([".github/workflows/pages.yml", "src/main.rs"], "push")["website"])
+        self.assertFalse(check_outputs(["docs/README.MARKDOWN", "src/main.rs"], "push")["website"])
+        outputs = check_outputs(["Cargo.toml", "Makefile"], "push")
+        for job in ("mutations", "proofs", "offline-source"):
+            self.assertFalse(outputs[job], job)
 
     def test_detector_source_runs_only_the_duplicate_check(self):
         for event in ("pull_request", "push"):

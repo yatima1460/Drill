@@ -1,14 +1,6 @@
 name: Shell scripts
 on:
-  pull_request:
-    paths: &shell_paths
-      - '**/*.sh'
-      - '**/*.command'
-      - '!vendor/**'
-      - '.github/workflows/source-quality.yml'
-  push:
-    branches: [main]
-    paths: *shell_paths
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read

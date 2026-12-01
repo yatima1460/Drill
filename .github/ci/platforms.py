@@ -1,11 +1,110 @@
-"""Choose platform builds from all paths in a PR or main push."""
+"""Choose checks from all paths in a PR or main push."""
 import os
+import re
 import subprocess
 from pathlib import Path
 
 
 ALL = {"linux", "windows", "macos"}
 DESKTOP = {"linux", "windows"}
+
+SHELL_PATHS = (
+    "**/*.sh",
+    "**/*.command",
+    "!vendor/**",
+    ".github/workflows/source-quality.yml",
+)
+WEBSITE_TOOL_PATHS = (
+    "tools/website-ci/**",
+    ".github/workflows/website.yml",
+)
+PULL_REQUEST_PATHS = {
+    "windows-search": (
+        ".github/workflows/windows-search.yml",
+        ".cargo/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.rs",
+        "src/assets/drill.ico",
+        "src/assets/drill.rc",
+        "src/assets/drill.manifest",
+        ".github/ci/windows_resource_smoke.py",
+        "rust-toolchain.toml",
+        "crates/drill-core/**",
+        "crates/drill-query/**",
+        "crates/drill-windows/**",
+        "crates/drill-desktop/**",
+        "crates/drill-icons/**",
+        "tests/native_ui/fixtures/mac-bundles/**",
+        "src/assets/exe-icon.wasm",
+        "src/assets/appimage-icon.wasm",
+        "src/assets/drill-macos.png",
+        # drill-core embeds all three root lists at compile time.
+        "src/assets/roots_*.txt",
+        "src/main.rs",
+    ),
+    "mutations": (
+        ".github/workflows/verification.yml",
+        ".github/ci/ubuntu-apt-get.sh",
+        ".cargo/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "build.rs",
+        "Makefile",
+        "scripts/test-mutants.sh",
+        "verification/tools.env",
+        # cargo-mutants runs the unmodified tests in each package before mutating.
+        "src/**",
+        "tests/**",
+        "crates/drill-core/**",
+        "crates/drill-query/**",
+        "crates/drill-icons/**",
+        "crates/drill-gtk/**",
+        "crates/drill-desktop/**",
+        "crates/drill-windows/**",
+        "tools/appimage-icon-wasm/**",
+        "tools/exe-icon-wasm/**",
+        "!**/*.md",
+    ),
+    "proofs": (
+        ".github/workflows/proofs.yml",
+        ".cargo/**",
+        "rust-toolchain.toml",
+        "Makefile",
+        "verification/**",
+        # Modules imported directly by verification/proofs.rs.
+        "crates/drill-core/src/file_filter.rs",
+        "crates/drill-desktop/src/result_order.rs",
+        "tools/appimage-icon-wasm/src/bounds.rs",
+        "tools/exe-icon-wasm/src/resource.rs",
+    ),
+    "shellcheck": SHELL_PATHS,
+    "offline-source": (
+        "scripts/package-offline-source.sh",
+        "scripts/build-swift-ui.py",
+        ".github/workflows/offline-source.yml",
+        ".github/ci/ubuntu-apt-get.sh",
+        "**/Cargo.toml",
+        "**/Cargo.lock",
+        "!vendor/jscpd/**",
+        ".cargo/**",
+        "rust-toolchain.toml",
+    ),
+    "website": (
+        *(f"docs/**/*.{extension}" for extension in (
+            "html", "css", "js", "mjs", "svg", "png", "jpg", "jpeg",
+            "webp", "avif", "gif", "ico", "woff", "woff2", "ttf", "webmanifest", "json",
+        )),
+        "docs/CNAME",
+        "docs/robots.txt",
+        *WEBSITE_TOOL_PATHS,
+    ),
+}
+PUSH_PATHS = {
+    "shellcheck": SHELL_PATHS,
+    "website": WEBSITE_TOOL_PATHS,
+}
 
 
 def route(path):
@@ -79,36 +178,21 @@ def scans_source(path):
                                       ".wasm", ".exe", ".appimage", ".bin", ".jpg", ".webp"))
 
 
-def runs_windows_search(path):
-    if path.startswith((
-        ".cargo/",
-        "crates/drill-core/",
-        "crates/drill-query/",
-        "crates/drill-windows/",
-        "crates/drill-desktop/",
-        "crates/drill-icons/",
-        "tests/native_ui/fixtures/mac-bundles/",
-    )):
-        return True
-    # drill-core embeds all three root lists at compile time.
-    parent, _, name = path.rpartition("/")
-    if parent == "src/assets" and name.startswith("roots_") and name.endswith(".txt"):
-        return True
-    return path in {
-        ".github/workflows/windows-search.yml",
-        ".github/ci/windows_resource_smoke.py",
-        "Cargo.toml",
-        "Cargo.lock",
-        "build.rs",
-        "rust-toolchain.toml",
-        "src/assets/drill.ico",
-        "src/assets/drill.rc",
-        "src/assets/drill.manifest",
-        "src/assets/exe-icon.wasm",
-        "src/assets/appimage-icon.wasm",
-        "src/assets/drill-macos.png",
-        "src/main.rs",
-    }
+def matches_workflow_paths(path, patterns):
+    """Match the workflow filters' ordered exclusions and repository-relative globs."""
+    included = False
+    for pattern in patterns:
+        glob = re.escape(pattern.removeprefix("!"))
+        glob = glob.replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+        if re.fullmatch(glob, path, re.DOTALL):
+            included = not pattern.startswith("!")
+    return included
+
+
+def changes_published_website(path):
+    return path == ".github/workflows/pages.yml" or (
+        path.startswith("docs/") and not path.lower().endswith((".md", ".markdown"))
+    )
 
 
 def changed_paths(event):
@@ -127,7 +211,13 @@ def check_outputs(paths, event):
     platforms, release = select(paths, event)
     values = {platform: platform in platforms for platform in sorted(ALL)}
     values["release"] = release
-    values["windows-search"] = event == "pull_request" and any(map(runs_windows_search, paths))
+    workflow_paths = {"pull_request": PULL_REQUEST_PATHS, "push": PUSH_PATHS}.get(event, {})
+    for job in PULL_REQUEST_PATHS:
+        patterns = workflow_paths.get(job, ())
+        values[job] = bool(patterns) and any(matches_workflow_paths(path, patterns) for path in paths)
+    # Pages still validates before deployment. Cover changed site inputs here when native checks also run.
+    if event == "push" and platforms & {"windows", "macos"}:
+        values["website"] |= any(map(changes_published_website, paths))
     values["duplicates"] = bool(platforms) or any(map(scans_source, paths))
     return values
 
