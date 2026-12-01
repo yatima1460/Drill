@@ -117,7 +117,7 @@ private final class HitBatch {
 
 @MainActor
 final class SearchModel: ObservableObject {
-    enum Phase { case empty, searching, paused, stopped, finished, invalid }
+    enum Phase { case idle, searching, paused, stopped, finished, invalid }
 
     @Published var query = "" {
         didSet {
@@ -130,7 +130,7 @@ final class SearchModel: ObservableObject {
     @Published private(set) var rows: [SearchRow] = [] { didSet { rowsRevision &+= 1 } }
     private(set) var rowsRevision: UInt = 0
     private(set) var sort: ResultSort?
-    @Published private(set) var phase = Phase.empty
+    @Published private(set) var phase = Phase.idle
     @Published private(set) var validationMessage: String?
 
     var isSearching: Bool { phase == .searching }
@@ -140,17 +140,17 @@ final class SearchModel: ObservableObject {
     var status: String {
         let count = "\(rows.count) \(rows.count == 1 ? "result" : "results")"
         switch phase {
-        case .empty: return "Type to search"
         case .searching: return "Searching · \(count)"
         case .paused: return "\(count) · More results available"
         case .stopped: return "Stopped · \(count)"
-        case .finished: return count
+        case .idle, .finished: return count
         case .invalid: return validationMessage ?? "Invalid query"
         }
     }
 
     private let root: URL?
     private var additionalRoots: [Data] = []
+    private let discoveryCache = drill_discovery_cache_create()
     private let openURL: (URL) -> Void
     private let pollBatchSize: UInt32
     private let pageSize: Int
@@ -177,6 +177,7 @@ final class SearchModel: ObservableObject {
     deinit {
         polling?.cancel()
         drill_search_free(handle)
+        drill_discovery_cache_free(discoveryCache)
     }
 
     func open(row: SearchRow) { openURL(row.url) }
@@ -208,7 +209,12 @@ final class SearchModel: ObservableObject {
         schedulePolls(starting: false)
     }
 
-    private func replaceSearch() {
+    func startBrowsingOnLaunch() {
+        guard phase == .idle else { return }
+        replaceSearch(debounce: false)
+    }
+
+    private func replaceSearch(debounce: Bool = true) {
         discardHandle()
         selection = nil
         rows.removeAll()
@@ -221,12 +227,10 @@ final class SearchModel: ObservableObject {
             phase = .invalid
             return
         }
-        if mode == .files && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            phase = .empty
-            return
-        }
         phase = .searching
-        schedulePolls(starting: true)
+        // The bridge starts workers without waiting for query parsing or filesystem I/O.
+        if !debounce { start() }
+        schedulePolls(starting: debounce)
     }
 
     private func discardHandle() {
@@ -270,20 +274,20 @@ final class SearchModel: ObservableObject {
         if !additionalRoots.contains(path) { additionalRoots.append(path) }
         // Selecting a previously added folder can grant access it lacked on
         // the last scan. Keep the user's explicit Stop until their next query.
-        if phase != .stopped && (mode == .apps || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
-            replaceSearch()
-        }
+        drill_discovery_cache_reset(discoveryCache)
+        if phase != .stopped { replaceSearch() }
     }
 
     private func start() {
         let apps = mode == .apps
+        let cache = apps ? nil : discoveryCache
         let additional = additionalRoots.reduce(into: Data()) { $0.append($1) }
         handle = additional.withUnsafeBytes { buffer in
             let paths = buffer.bindMemory(to: UInt8.self)
             return query.withCString { text in
                 func begin(_ base: UnsafePointer<UInt8>?, _ count: Int) -> OpaquePointer? {
-                    drill_search_start_with_roots(text, apps, base, count,
-                                                  paths.baseAddress, paths.count)
+                    drill_search_start_with_cache(text, apps, base, count,
+                                                  paths.baseAddress, paths.count, cache)
                 }
                 guard let root else { return begin(nil, 0) }
                 return root.withUnsafeFileSystemRepresentation { path in

@@ -232,8 +232,44 @@ fn apps_use_core_bundle_filter_stem_ranking_and_empty_query_behavior() {
     assert_eq!((&*hits[2].name, hits[2].rank), ("My Notes.app", 2));
     assert!(hits.iter().all(|hit| hit.is_dir));
     assert_eq!(Handle::new(" ", true, root).drain(3).len(), 3);
-    assert!(Handle::new(" ", false, root).drain(2).is_empty());
-    assert!(Handle::new("fuzzy:", true, root).drain(2).is_empty());
+    let names: HashSet<_> = Handle::new(" ", false, root)
+        .drain(2)
+        .into_iter()
+        .map(|hit| hit.name)
+        .collect();
+    assert_eq!(names.len(), 6);
+    assert!(names.contains("Notes.txt"));
+    assert!(names.contains("Notes Inside.app"));
+    for apps in [true, false] {
+        assert!(Handle::new("fuzzy:", apps, root).drain(2).is_empty());
+    }
+}
+
+#[test]
+fn cached_start_keeps_its_cache_after_the_callers_handle_is_reset_and_freed() {
+    let dir = private_temp_dir();
+    let root = dir.path().as_os_str().as_bytes();
+    fs::write(dir.path().join("visible.txt"), []).unwrap();
+    let cache = drill_discovery_cache_create();
+    // SAFETY: this test owns the cache and root bytes throughout the startup call.
+    let mut search = unsafe {
+        let search = drill_search_start_with_cache(
+            c"".as_ptr(),
+            false,
+            root.as_ptr(),
+            root.len(),
+            std::ptr::null(),
+            0,
+            cache,
+        );
+        drill_discovery_cache_reset(cache);
+        drill_discovery_cache_free(cache);
+        Handle(search)
+    };
+    let hits = search.drain(1);
+    assert_eq!(search.error(), None);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].name, "visible.txt");
 }
 
 #[test]
