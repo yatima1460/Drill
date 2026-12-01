@@ -914,14 +914,30 @@ static HWND open_search_settings(void) {
 
 static void enter_page_size(HWND panel, const WCHAR *input, const WCHAR *displayed) {
     HWND field = control(panel, 6122, L"Edit");
-    click(field);
-    wait_for_focus(field);
-    message(field, EM_SETSEL, 0, (LPARAM)-1);
-    type_text(input);
-    expect_text(field, input);
-    key(VK_TAB, false);
-    wait_for_focus(control(panel, IDCANCEL, L"Button"));
+    if (use_msaa) {
+        click(field);
+        wait_for_focus(field);
+        message(field, EM_SETSEL, 0, (LPARAM)-1);
+        type_text(input);
+        expect_text(field, input);
+        key(VK_TAB, false);
+        wait_for_focus(control(panel, IDCANCEL, L"Button"));
+    } else {
+        // Drive the edit and the same dialog command dispatched by Return.
+        REQUIRE(message(field, WM_SETTEXT, 0, (LPARAM)input));
+        expect_text(field, input);
+        message(panel, WM_COMMAND, IDOK, 0);
+    }
     expect_text(field, displayed);
+}
+
+static void close_paging_panel(HWND panel) {
+    if (use_msaa) {
+        close_panel(panel);
+    } else {
+        message(panel, WM_COMMAND, IDCANCEL, 0);
+        REQUIRE(!IsWindow(panel) && IsWindowVisible(window));
+    }
 }
 
 static HWND paused_at(int count) {
@@ -943,7 +959,7 @@ static void paging_settings(const WCHAR *executable) {
     enter_page_size(panel, L"4294967296", L"4294967295");
     enter_page_size(panel, L"0", L"4294967295");
     enter_page_size(panel, L"1.5", L"4294967295");
-    close_panel(panel);
+    close_paging_panel(panel);
     DWORD size, bytes = sizeof(size);
     REQUIRE(RegGetValueW(HKEY_CURRENT_USER, search_pref_key, page_size_name, RRF_RT_REG_DWORD,
                          NULL, &size, &bytes) == ERROR_SUCCESS && size == MAXDWORD);
@@ -951,22 +967,24 @@ static void paging_settings(const WCHAR *executable) {
     panel = open_search_settings();
     expect_text(control(panel, 6122, L"Edit"), L"4294967295");
     enter_page_size(panel, L"2", L"2");
-    close_panel(panel);
+    close_paging_panel(panel);
     message(window, WM_CLOSE, 0, 0);
     wait_for_exit();
 
     launch(executable, root, false);
     bind_window();
     HWND resume = paused_at(2);
-    click(resume);
+    if (use_msaa) click(resume);
+    else message(resume, BM_CLICK, 0, 0);
     paused_at(4);
     panel = open_search_settings();
     enabled = control(panel, 6120, L"Button");
     REQUIRE(message(enabled, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    click(enabled);
+    if (use_msaa) click(enabled);
+    else message(enabled, BM_CLICK, 0, 0);
     results(5);
     REQUIRE(!IsWindowVisible(resume) && !IsWindowEnabled(control(panel, 6122, L"Edit")));
-    close_panel(panel);
+    close_paging_panel(panel);
     message(window, WM_CLOSE, 0, 0);
     wait_for_exit();
 
@@ -979,7 +997,7 @@ static void paging_settings(const WCHAR *executable) {
     HWND field = control(panel, 6122, L"Edit");
     REQUIRE(!IsWindowEnabled(field));
     expect_text(field, L"2");
-    close_panel(panel);
+    close_paging_panel(panel);
 }
 
 static void check_first_bundle(const WCHAR *directory, const WCHAR *name, COLORREF color) {
