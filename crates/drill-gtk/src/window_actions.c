@@ -1,10 +1,11 @@
 #include "window_actions.h"
 #include "window_icons.h"
 #include "window_panels.h"
+#include "window_search_settings.h"
 
 struct DrillGtkActions {
     GtkWindow *window;
-    GtkWidget *entry, *tree, *bar, *open, *stop, *resume, *popup;
+    GtkWidget *entry, *view, *bar, *open, *stop, *resume, *popup;
     GtkAccelGroup *accelerators;
     GtkIconTheme *theme;
     gulong theme_change;
@@ -15,7 +16,11 @@ struct DrillGtkActions {
     gboolean restoring;
     DrillModel *model;
     DrillGtkPanels *panels;
+    DrillGtkSearchSettings *search_settings;
     uint64_t selection;
+    void (*view_changed)(void *, DrillGtkViewMode);
+    void (*display_changed)(void *);
+    void *context;
 };
 
 static void show_error(GtkWindow *window, const char *message) {
@@ -258,7 +263,7 @@ void drill_gtk_actions_popup(DrillGtkActions *actions, const DrillRow *row, GdkE
     discard_popup(actions);
     GtkWidget *menu = actions->popup = g_object_ref_sink(gtk_menu_new());
     g_object_set_data_full(G_OBJECT(menu), "drill-target", target, free_target);
-    gtk_menu_attach_to_widget(GTK_MENU(menu), actions->tree, NULL);
+    gtk_menu_attach_to_widget(GTK_MENU(menu), actions->view, NULL);
     row_item(menu, target->registered ? "Launch" : "Open", OPEN);
     row_item(menu, "Open With…", OPEN_WITH);
     row_item(menu, target->registered ? "Reveal Launcher File" : "Reveal in File Manager", REVEAL);
@@ -274,12 +279,12 @@ void drill_gtk_actions_popup(DrillGtkActions *actions, const DrillRow *row, GdkE
     if (event && (event->type == GDK_BUTTON_PRESS || event->type == GDK_BUTTON_RELEASE))
         gtk_menu_popup_at_pointer(GTK_MENU(menu), event);
     else
-        gtk_menu_popup_at_widget(GTK_MENU(menu), actions->tree, GDK_GRAVITY_CENTER, GDK_GRAVITY_NORTH_WEST, event);
+        gtk_menu_popup_at_widget(GTK_MENU(menu), actions->view, GDK_GRAVITY_CENTER, GDK_GRAVITY_NORTH_WEST, event);
 }
 
 enum Command {
     OPEN_SELECTED, CLOSE, UNDO, REDO, CUT, COPY, PASTE, SELECT_ALL,
-    FIND, STOP, CONTINUE_SEARCH, INTERFACE, SYNTAX, ABOUT
+    FIND, STOP, CONTINUE_SEARCH, INTERFACE, SEARCH_SETTINGS, SYNTAX, ABOUT
 };
 
 static void history_buttons(DrillGtkActions *actions) {
@@ -335,7 +340,7 @@ static void menu_command(GtkWidget *item, DrillGtkActions *actions) {
     case COPY:
         if (editable)
             gtk_editable_copy_clipboard(editable);
-        else if (focus == actions->tree && drill_row(actions->model, actions->selection, &row))
+        else if (focus == actions->view && drill_row(actions->model, actions->selection, &row))
             copy_path(actions->window, row.path);
         break;
     case FIND:
@@ -345,6 +350,7 @@ static void menu_command(GtkWidget *item, DrillGtkActions *actions) {
     case STOP: drill_stop(actions->model); break;
     case CONTINUE_SEARCH: drill_continue(actions->model); break;
     case INTERFACE: drill_gtk_show_interface(actions->panels); break;
+    case SEARCH_SETTINGS: drill_gtk_show_search_settings(actions->search_settings); break;
     case SYNTAX: drill_gtk_show_syntax(actions->panels); break;
     case ABOUT:
         gtk_show_about_dialog(actions->window, "program-name", "Drill", "logo-icon-name", "drill", NULL);
@@ -375,6 +381,26 @@ static GtkWidget *command_item(DrillGtkActions *actions, GtkWidget *menu, const 
     return item;
 }
 
+static void view_toggled(GtkCheckMenuItem *item, DrillGtkActions *actions) {
+    if (gtk_check_menu_item_get_active(item)) {
+        DrillGtkViewMode mode = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(item), "drill-view-mode"));
+        actions->view_changed(actions->context, mode);
+    }
+}
+
+static void build_view_menu(DrillGtkActions *actions) {
+    GtkWidget *menu = submenu(actions, "_View");
+    const char *names[] = {"Table", "Grid", "List", "Tree"};
+    GSList *group = NULL;
+    for (guint i = 0; i < G_N_ELEMENTS(names); i++) {
+        GtkWidget *item = gtk_radio_menu_item_new_with_label(group, names[i]);
+        group = gtk_radio_menu_item_get_group(GTK_RADIO_MENU_ITEM(item));
+        g_object_set_data(G_OBJECT(item), "drill-view-mode", GUINT_TO_POINTER(i));
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+        g_signal_connect(item, "toggled", G_CALLBACK(view_toggled), actions);
+    }
+}
+
 static void build_menus(DrillGtkActions *actions) {
     GtkWidget *file = submenu(actions, "_File");
     actions->open = command_item(actions, file, "_Open Selection", OPEN_SELECTED, "<Primary>o");
@@ -387,12 +413,14 @@ static void build_menus(DrillGtkActions *actions) {
     command_item(actions, edit, "_Copy", COPY, "<Primary>c");
     command_item(actions, edit, "_Paste", PASTE, "<Primary>v");
     command_item(actions, edit, "Select _All", SELECT_ALL, "<Primary>a");
+    build_view_menu(actions);
     GtkWidget *search = submenu(actions, "_Search");
     command_item(actions, search, "_Find", FIND, "<Primary>f");
     actions->stop = command_item(actions, search, "_Stop", STOP, NULL);
     actions->resume = command_item(actions, search, "_Continue", CONTINUE_SEARCH, NULL);
     GtkWidget *settings = submenu(actions, "Se_ttings");
     command_item(actions, settings, "_Interface…", INTERFACE, "<Primary>comma");
+    command_item(actions, settings, "_Search…", SEARCH_SETTINGS, NULL);
     GtkWidget *help = submenu(actions, "_Help");
     command_item(actions, help, "_Syntax", SYNTAX, "F1");
     command_item(actions, help, "_About Drill", ABOUT, NULL);
@@ -401,7 +429,15 @@ static void build_menus(DrillGtkActions *actions) {
 static void icons_changed(void *data) {
     DrillGtkActions *actions = data;
     drill_gtk_icon_cache_clear(actions->icons);
-    gtk_widget_queue_draw(actions->tree);
+    gtk_widget_queue_draw(actions->view);
+}
+
+static void option_changed(void *data, gboolean icon_option) {
+    DrillGtkActions *actions = data;
+    if (icon_option)
+        icons_changed(actions);
+    else
+        actions->display_changed(actions->context);
 }
 
 static void theme_changed(GtkIconTheme *theme G_GNUC_UNUSED, gpointer data) {
@@ -413,15 +449,20 @@ GdkPixbuf *drill_gtk_row_icon(DrillGtkActions *actions, DrillModel *model, uint6
                               drill_gtk_appimage_icons(actions->panels));
 }
 
-DrillGtkActions *drill_gtk_actions_new(GtkWindow *window, GtkWidget *search_entry, GtkWidget *tree_view,
-                                      DrillModel *model) {
+DrillGtkActions *drill_gtk_actions_new(GtkWindow *window, GtkWidget *search_entry, GtkWidget *results, DrillModel *model,
+                                      void (*view_changed)(void *, DrillGtkViewMode),
+                                      void (*display_changed)(void *), void *context) {
     DrillGtkActions *actions = g_new0(DrillGtkActions, 1);
     actions->window = window;
     actions->entry = search_entry;
-    actions->tree = tree_view;
+    actions->view = results;
+    actions->view_changed = view_changed;
+    actions->display_changed = display_changed;
+    actions->context = context;
     actions->model = model;
-    actions->icons = drill_gtk_icon_cache_new(tree_view);
-    actions->panels = drill_gtk_panels_new(window, icons_changed, actions);
+    actions->icons = drill_gtk_icon_cache_new(results);
+    actions->panels = drill_gtk_panels_new(window, option_changed, actions);
+    actions->search_settings = drill_gtk_search_settings_new(window, model);
     actions->theme = gtk_icon_theme_get_default();
     actions->theme_change = g_signal_connect(actions->theme, "changed", G_CALLBACK(theme_changed), actions);
     actions->bar = gtk_menu_bar_new();
@@ -435,6 +476,22 @@ DrillGtkActions *drill_gtk_actions_new(GtkWindow *window, GtkWidget *search_entr
     return actions;
 }
 
+void drill_gtk_actions_set_view(DrillGtkActions *actions, GtkWidget *view) {
+    if (view == actions->view)
+        return;
+    discard_popup(actions);
+    actions->view = view;
+    drill_gtk_icon_cache_set_view(actions->icons, view);
+}
+
+gboolean drill_gtk_actions_highlight_matches(const DrillGtkActions *actions) {
+    return drill_gtk_highlight_matches(actions->panels);
+}
+
+gboolean drill_gtk_actions_monospaced_metadata(const DrillGtkActions *actions) {
+    return drill_gtk_monospaced_metadata(actions->panels);
+}
+
 GtkWidget *drill_gtk_actions_menubar(DrillGtkActions *actions) {
     return actions->bar;
 }
@@ -444,8 +501,9 @@ void drill_gtk_actions_select(DrillGtkActions *actions, uint64_t id) {
     gtk_widget_set_sensitive(actions->open, id != 0);
 }
 
-void drill_gtk_actions_update(DrillGtkActions *actions, const DrillState *state) {
-    uint64_t id = state->selected_index < 0 ? 0 : drill_row_id(actions->model, (size_t)state->selected_index);
+void drill_gtk_actions_update(DrillGtkActions *actions, const DrillState *state, bool selection_hidden) {
+    uint64_t id = selection_hidden || state->selected_index < 0
+        ? 0 : drill_row_id(actions->model, (size_t)state->selected_index);
     /* Consume the borrowed snapshot before calling GTK callbacks. */
     gboolean stop = state->can_stop, resume = state->can_continue;
     drill_gtk_actions_select(actions, id);
@@ -458,6 +516,7 @@ void drill_gtk_actions_update(DrillGtkActions *actions, const DrillState *state)
 void drill_gtk_actions_free(DrillGtkActions *actions) {
     g_signal_handler_disconnect(actions->theme, actions->theme_change);
     discard_popup(actions);
+    drill_gtk_search_settings_free(actions->search_settings);
     drill_gtk_panels_free(actions->panels);
     drill_gtk_icon_cache_free(actions->icons);
     g_ptr_array_unref(actions->history);

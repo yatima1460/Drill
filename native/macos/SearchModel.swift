@@ -117,7 +117,13 @@ private final class HitBatch {
 
 @MainActor
 final class SearchModel: ObservableObject {
-    enum Phase { case empty, searching, paused, stopped, finished, invalid }
+    enum Phase { case idle, searching, paused, stopped, finished, invalid }
+    enum RowChange { case appended([SearchRow]), replaced }
+
+
+    private static let searchInsidePhotosLibrariesKey = "searchInsidePhotosLibraries"
+    private static let limitResultsKey = "limitSearchResults"
+    private static let pageSizeKey = "searchResultPageSize"
 
     @Published var query = "" {
         didSet {
@@ -126,12 +132,25 @@ final class SearchModel: ObservableObject {
         }
     }
     @Published var mode = SearchMode.files { didSet { if oldValue != mode { replaceSearch() } } }
+    @Published var resultsView = ResultsViewMode.table
     @Published var selection: Data?
-    @Published private(set) var rows: [SearchRow] = [] { didSet { rowsRevision &+= 1 } }
-    private(set) var rowsRevision: UInt = 0
+    var treeActionableSelection: Data?
+
+    var canOpenSelection: Bool {
+        guard let selection else { return false }
+        return resultsView != .tree || treeActionableSelection == selection
+    }
+    // Publish the revision so the subject does not retain the old array during each append.
+    private(set) var rows: [SearchRow] = [] { didSet { rowsRevision &+= 1 } }
+    @Published private(set) var rowsRevision: UInt = 0
+    // Only the active Tree consumes deltas. The other views read rows directly.
+    var onRowsChanged: ((RowChange) -> Void)?
     private(set) var sort: ResultSort?
-    @Published private(set) var phase = Phase.empty
+    @Published private(set) var phase = Phase.idle
     @Published private(set) var validationMessage: String?
+    @Published private(set) var searchInsidePhotosLibraries: Bool
+    @Published private(set) var limitResults: Bool
+    @Published private(set) var pageSize: UInt32
 
     var isSearching: Bool { phase == .searching }
     var canContinue: Bool { phase == .paused }
@@ -140,49 +159,65 @@ final class SearchModel: ObservableObject {
     var status: String {
         let count = "\(rows.count) \(rows.count == 1 ? "result" : "results")"
         switch phase {
-        case .empty: return "Type to search"
         case .searching: return "Searching · \(count)"
         case .paused: return "\(count) · More results available"
         case .stopped: return "Stopped · \(count)"
-        case .finished: return count
+        case .idle, .finished: return count
         case .invalid: return validationMessage ?? "Invalid query"
         }
     }
 
     private let root: URL?
+    private let defaults: UserDefaults
     private var additionalRoots: [Data] = []
+    private let discoveryCache = drill_discovery_cache_create()
     private let openURL: (URL) -> Void
     private let pollBatchSize: UInt32
-    private let pageSize: Int
-    private var limit: Int
+    private var pageStart = 0
     private var exactCount = 0
     private var prefixCount = 0
     private var lookahead: SearchRow?
     private var handle: OpaquePointer?
     private var polling: Task<Void, Never>?
 
-    init(root: URL? = nil, pollBatchSize: UInt32 = 64, pageSize: Int = 10_000,
+    init(root: URL? = nil, defaults: UserDefaults = .standard, pollBatchSize: UInt32 = 64, pageSize: UInt32 = 10_000,
          openURL: @escaping (URL) -> Void = { url in
              NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
                  if let error { DispatchQueue.main.async { NSApp.presentError(error) } }
              }
          }) {
         self.root = root
+        self.defaults = defaults
+        searchInsidePhotosLibraries = Self.savedBoolean(forKey: Self.searchInsidePhotosLibrariesKey, in: defaults) ?? false
+        limitResults = Self.savedBoolean(forKey: Self.limitResultsKey, in: defaults) ?? true
+        if let number = defaults.object(forKey: Self.pageSizeKey) as? NSNumber,
+           CFGetTypeID(number) != CFBooleanGetTypeID(),
+           let savedSize = UInt32(exactly: number.doubleValue), savedSize > 0 {
+            self.pageSize = savedSize
+        } else {
+            self.pageSize = max(1, pageSize)
+        }
         self.openURL = openURL
         self.pollBatchSize = min(max(1, pollBatchSize), 256)
-        self.pageSize = max(1, min(pageSize, Int.max - 1))
-        self.limit = self.pageSize
+    }
+
+    private static func savedBoolean(forKey key: String, in defaults: UserDefaults) -> Bool? {
+        guard let number = defaults.object(forKey: key) as? NSNumber,
+              CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
     }
 
     deinit {
         polling?.cancel()
         drill_search_free(handle)
+        drill_discovery_cache_free(discoveryCache)
     }
 
     func open(row: SearchRow) { openURL(row.url) }
 
     func openSelection() {
-        if let selection, let row = rows.first(where: { $0.path == selection }) { open(row: row) }
+        guard canOpenSelection, let selection, let row = rows.first(where: { $0.path == selection }) else { return }
+        open(row: row)
     }
 
     func moveSelection(by offset: Int) {
@@ -198,35 +233,77 @@ final class SearchModel: ObservableObject {
         phase = .stopped
     }
 
+    func setSearchInsidePhotosLibraries(_ enabled: Bool) {
+        guard enabled != searchInsidePhotosLibraries else { return }
+        searchInsidePhotosLibraries = enabled
+        defaults.set(enabled, forKey: Self.searchInsidePhotosLibrariesKey)
+        drill_discovery_cache_reset(discoveryCache)
+        switch phase {
+        case .searching, .paused, .finished: replaceSearch(debounce: false)
+        case .idle, .stopped, .invalid: break
+        }
+    }
+
+    func setLimitResults(_ enabled: Bool) {
+        guard enabled != limitResults else { return }
+        limitResults = enabled
+        defaults.set(enabled, forKey: Self.limitResultsKey)
+        resumeIfPageHasRoom()
+    }
+
+    func setPageSize(_ size: UInt32) {
+        guard size > 0, size != pageSize else { return }
+        pageSize = size
+        defaults.set(Int(size), forKey: Self.pageSizeKey)
+        resumeIfPageHasRoom()
+    }
+
+    private var pageRemaining: Int {
+        guard limitResults else { return Int.max }
+        let size = Int(pageSize)
+        let boundary = min(pageStart, Int.max - size) + size
+        // A smaller page can stop streaming, but it never retracts rows.
+        return max(rows.count, boundary) - rows.count
+    }
+
     func resume() {
-        guard let handle, let lookahead, canContinue else { return }
+        guard canContinue else { return }
+        pageStart = rows.count
+        resumeIfPageHasRoom()
+    }
+
+    private func resumeIfPageHasRoom() {
+        guard canContinue, pageRemaining > 0, let handle, let lookahead else { return }
         self.lookahead = nil
-        limit = limit > Int.max - pageSize - 1 ? Int.max - 1 : limit + pageSize
         append([lookahead])
         drill_search_set_paused(handle, false)
         phase = .searching
         schedulePolls(starting: false)
     }
 
-    private func replaceSearch() {
+    func startBrowsingOnLaunch() {
+        guard phase == .idle else { return }
+        replaceSearch(debounce: false)
+    }
+
+    private func replaceSearch(debounce: Bool = true) {
         discardHandle()
         selection = nil
         rows.removeAll()
+        onRowsChanged?(.replaced)
         exactCount = 0
         prefixCount = 0
-        limit = pageSize
+        pageStart = 0
         validationMessage = nil
         guard !query.utf8.contains(0) else {
             validationMessage = "A search query cannot contain a NUL character."
             phase = .invalid
             return
         }
-        if mode == .files && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            phase = .empty
-            return
-        }
         phase = .searching
-        schedulePolls(starting: true)
+        // The bridge starts workers without waiting for query parsing or filesystem I/O.
+        if !debounce { start() }
+        schedulePolls(starting: debounce)
     }
 
     private func discardHandle() {
@@ -270,20 +347,21 @@ final class SearchModel: ObservableObject {
         if !additionalRoots.contains(path) { additionalRoots.append(path) }
         // Selecting a previously added folder can grant access it lacked on
         // the last scan. Keep the user's explicit Stop until their next query.
-        if phase != .stopped && (mode == .apps || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
-            replaceSearch()
-        }
+        drill_discovery_cache_reset(discoveryCache)
+        if phase != .stopped { replaceSearch() }
     }
 
     private func start() {
         let apps = mode == .apps
+        let cache = apps ? nil : discoveryCache
+        let searchInsidePhotosLibraries = self.searchInsidePhotosLibraries
         let additional = additionalRoots.reduce(into: Data()) { $0.append($1) }
         handle = additional.withUnsafeBytes { buffer in
             let paths = buffer.bindMemory(to: UInt8.self)
             return query.withCString { text in
                 func begin(_ base: UnsafePointer<UInt8>?, _ count: Int) -> OpaquePointer? {
-                    drill_search_start_with_roots(text, apps, base, count,
-                                                  paths.baseAddress, paths.count)
+                    drill_search_start_with_options(text, apps, base, count, paths.baseAddress,
+                                                    paths.count, cache, searchInsidePhotosLibraries)
                 }
                 guard let root else { return begin(nil, 0) }
                 return root.withUnsafeFileSystemRepresentation { path in
@@ -302,7 +380,9 @@ final class SearchModel: ObservableObject {
     private func poll() -> Bool {
         guard let handle else { return false }
         let batch = HitBatch()
-        let maxHits = min(Int(pollBatchSize), limit - rows.count + 1)
+        let remaining = pageRemaining
+        // One extra hit distinguishes a paused scan from an exact final page.
+        let maxHits = min(Int(pollBatchSize) - 1, remaining) + 1
         let done = drill_search_poll(handle, UInt32(maxHits),
                                      Unmanaged.passUnretained(batch).toOpaque(), HitBatch.receive)
         if let error = drill_search_error(handle) {
@@ -312,7 +392,7 @@ final class SearchModel: ObservableObject {
             return false
         }
         let filledBatch = batch.rows.count == maxHits
-        if rows.count + batch.rows.count > limit {
+        if batch.rows.count > remaining {
             lookahead = batch.rows.removeLast()
             drill_search_set_paused(handle, true)
             phase = .paused
@@ -329,6 +409,7 @@ final class SearchModel: ObservableObject {
         guard sort != order else { return }
         sort = order
         rows.sort(by: order.precedes)
+        onRowsChanged?(.replaced)
     }
 
     func append(_ batch: [SearchRow]) {
@@ -369,5 +450,6 @@ final class SearchModel: ObservableObject {
                 rows.append(contentsOf: partial)
             }
         }
+        onRowsChanged?(.appended(batch))
     }
 }

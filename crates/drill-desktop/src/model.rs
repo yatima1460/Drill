@@ -1,16 +1,17 @@
 use crate::icons::EmbeddedIcons;
 use crate::rows::{text, Rows};
 use crate::search::{Hit, Poll, Roots, Session};
+use crate::tree::Tree;
+use drill_core::DiscoveryCache;
 use std::ffi::CString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const DEBOUNCE: Duration = Duration::from_millis(250);
 const BATCH_SIZE: usize = 256;
-const PAGE_SIZE: usize = 10_000;
+const DEFAULT_PAGE_SIZE: usize = 10_000;
 
 enum Phase {
-    Empty,
     Debouncing(Instant),
     Running(Session),
     Paused(Session, Hit),
@@ -21,13 +22,16 @@ enum Phase {
 
 pub(super) struct Model {
     roots: Roots,
+    discovery_cache: DiscoveryCache,
     query: String,
     apps: bool,
     page_size: usize,
+    page_start: usize,
     batch_size: usize,
     limit: usize,
     phase: Phase,
     pub rows: Rows,
+    pub tree: Tree,
     pub status: CString,
     pub revision: u64,
     pub icons: EmbeddedIcons,
@@ -36,24 +40,39 @@ pub(super) struct Model {
 
 impl Model {
     pub fn new(root: Option<PathBuf>) -> Self {
-        Self::with_limits(root, PAGE_SIZE, BATCH_SIZE)
+        Self::with_limits(root, DEFAULT_PAGE_SIZE, BATCH_SIZE)
     }
 
     pub fn with_limits(root: Option<PathBuf>, page_size: usize, batch_size: usize) -> Self {
+        let roots = Roots {
+            explicit: root,
+            #[cfg(target_os = "linux")]
+            catalog: Default::default(),
+        };
+        let discovery_cache = DiscoveryCache::default();
+        let session = Session::start(
+            roots.clone(),
+            String::new(),
+            false,
+            Some(discovery_cache.clone()),
+        );
         Self {
-            roots: Roots {
-                explicit: root,
-                #[cfg(target_os = "linux")]
-                catalog: Default::default(),
-            },
+            roots,
+            discovery_cache,
             query: String::new(),
             apps: false,
             page_size,
+            page_start: 0,
             batch_size,
-            limit: page_size,
-            phase: Phase::Empty,
+            limit: if page_size == 0 {
+                usize::MAX
+            } else {
+                page_size
+            },
+            phase: Phase::Running(session),
             rows: Rows::new(),
-            status: c"Type to search".into(),
+            tree: Tree::default(),
+            status: c"Searching · 0 results".into(),
             revision: 1,
             icons: EmbeddedIcons::new(),
             icon_revision: 1,
@@ -75,7 +94,6 @@ impl Model {
         let n = self.rows.len();
         let count = format!("{n} {}", if n == 1 { "result" } else { "results" });
         self.status = text(match &self.phase {
-            Phase::Empty => "Type to search".into(),
             Phase::Debouncing(_) | Phase::Running(_) => format!("Searching · {count}"),
             Phase::Paused(..) => format!("{count} · More results available"),
             Phase::Stopped => format!("Stopped · {count}"),
@@ -89,15 +107,13 @@ impl Model {
         if self.query == query && self.apps == apps {
             return;
         }
-        self.phase = if !apps && query.trim().is_empty() {
-            Phase::Empty
-        } else {
-            Phase::Debouncing(now + DEBOUNCE)
-        };
+        self.phase = Phase::Debouncing(now + DEBOUNCE);
         self.rows.clear();
+        self.tree.reset();
         self.icons.clear();
         self.icon_revision += 1;
-        self.limit = self.page_size;
+        self.page_start = 0;
+        self.update_limit();
         #[cfg(target_os = "linux")]
         if self.apps && !apps {
             self.roots.catalog = Default::default();
@@ -118,11 +134,34 @@ impl Model {
         if !self.can_continue() {
             return;
         }
+        self.page_start = self.rows.len();
+        self.update_limit();
+        self.resume_paused();
+    }
+
+    pub fn set_page_size(&mut self, page_size: usize) {
+        self.page_size = page_size;
+        self.update_limit();
+        if self.can_continue() && self.rows.len() < self.limit {
+            self.resume_paused();
+        }
+    }
+
+    fn update_limit(&mut self) {
+        self.limit = if self.page_size == 0 {
+            usize::MAX
+        } else {
+            self.page_start
+                .saturating_add(self.page_size)
+                .max(self.rows.len())
+        };
+    }
+
+    fn resume_paused(&mut self) {
         let Phase::Paused(mut session, hit) = std::mem::replace(&mut self.phase, Phase::Finished)
         else {
             unreachable!()
         };
-        self.limit = self.limit.saturating_add(self.page_size);
         self.rows.append(vec![hit]);
         session.set_paused(false);
         self.phase = Phase::Running(session);
@@ -139,14 +178,15 @@ impl Model {
                 self.roots.clone(),
                 self.query.clone(),
                 self.apps,
+                (!self.apps).then(|| self.discovery_cache.clone()),
             ));
         }
         let Phase::Running(session) = &mut self.phase else {
             return false;
         };
         let mut batch = Vec::new();
-        // Stop only when there is evidence of another page. Exactly 10,000
-        // results must finish without an empty Continue action.
+        // Stop only when there is evidence of another page. An exact boundary
+        // must finish without an empty Continue action.
         let available = self.limit - self.rows.len();
         let mut extra = None;
         let mut terminal = None;

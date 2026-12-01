@@ -44,13 +44,14 @@ func checkNativeQuickLook(window: NSWindow, expected: URL) throws {
         }
     }
 
-    let preview = table.previewRow
+    guard let input = table.input else { throw WindowFailure("Missing results pointer input") }
+    let preview = input.preview
     var gestureURLs: [URL] = []
-    table.previewRow = { url in
+    input.preview = { url in
         gestureURLs.append(url)
-        preview?(url)
+        preview(url)
     }
-    defer { table.previewRow = preview }
+    defer { input.preview = preview }
     try click()
     try click(draggingTo: NSPoint(x: location.x + 24, y: location.y))
     try require(gestureURLs.isEmpty, "A quick click or drag should not open Quick Look")

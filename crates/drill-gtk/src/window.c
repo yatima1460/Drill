@@ -10,7 +10,7 @@ typedef struct {
 
 typedef struct {
     DrillModel *model;
-    GtkWidget *window, *entry, *scope, *view, *status, *stop, *resume;
+    GtkWidget *window, *entry, *scope, *status, *stop, *resume;
     DrillGtkActions *actions;
     DrillGtkTable *table;
     uint64_t revision, icon_revision;
@@ -35,10 +35,10 @@ static bool refresh_window(SearchWindow *window) {
         drill_gtk_table_update(window->table, &state);
     }
     // The desktop appearance portal can publish a change while the search is idle.
-    drill_gtk_actions_update(window->actions, &state);
+    drill_gtk_actions_update(window->actions, &state, drill_gtk_table_hides_selection(window->table));
     if (window->icon_revision != state.icon_revision) {
         window->icon_revision = state.icon_revision;
-        gtk_widget_queue_draw(window->view);
+        gtk_widget_queue_draw(drill_gtk_table_view(window->table));
     }
     return state.poll_again;
 }
@@ -62,8 +62,22 @@ static gboolean refresh(gpointer data) {
 static void search_changed(GtkWidget *widget G_GNUC_UNUSED, SearchWindow *window) {
     bool apps = gtk_combo_box_get_active(GTK_COMBO_BOX(window->scope)) == 1;
     gtk_entry_set_placeholder_text(GTK_ENTRY(window->entry), apps ? "Search apps" : "Search files");
-    drill_query(window->model, gtk_entry_get_text(GTK_ENTRY(window->entry)), apps);
+    const char *query = gtk_entry_get_text(GTK_ENTRY(window->entry));
+    drill_query(window->model, query, apps);
+    drill_gtk_table_query(window->table, query, apps);
     refresh(window);
+}
+
+static void view_changed(void *data, DrillGtkViewMode mode) {
+    SearchWindow *window = data;
+    drill_gtk_table_set_mode(window->table, mode);
+    window->revision = UINT64_MAX;
+    refresh(window);
+}
+
+static void display_changed(void *data) {
+    SearchWindow *window = data;
+    drill_gtk_table_display_changed(window->table);
 }
 
 static void stop_search(GtkButton *button G_GNUC_UNUSED, SearchWindow *window) {
@@ -115,7 +129,7 @@ static gboolean window_key(GtkWidget *widget G_GNUC_UNUSED, GdkEventKey *event, 
         // timestamp for auto-repeat. Other backends deliver repeated presses.
         bool repeated = key->down || (event->time && event->time == key->release_time);
         key->down = true;
-        if (repeated && (gtk_widget_has_focus(window->entry) || gtk_widget_has_focus(window->view)))
+        if (repeated && (gtk_widget_has_focus(window->entry) || gtk_widget_has_focus(drill_gtk_table_view(window->table))))
             return TRUE;
     }
     if ((event->state & gtk_accelerator_get_default_mod_mask()) || window->composing)
@@ -269,17 +283,13 @@ int drill_native_run(DrillModel *model) {
     GtkWidget *layout = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(GTK_CONTAINER(window.window), layout);
     GtkWidget *bar = search_bar(&window);
-    window.view = gtk_tree_view_new();
-    accessible_name(window.view, "Search results");
-    window.actions = drill_gtk_actions_new(GTK_WINDOW(window.window), window.entry, window.view, model);
-    window.table = drill_gtk_table_new(GTK_TREE_VIEW(window.view), window.entry, model, window.actions);
+    GtkWidget *view = gtk_tree_view_new();
+    window.actions = drill_gtk_actions_new(GTK_WINDOW(window.window), window.entry, view, model,
+                                           view_changed, display_changed, &window);
+    window.table = drill_gtk_table_new(GTK_TREE_VIEW(view), window.entry, model, window.actions);
     gtk_box_pack_start(GTK_BOX(layout), drill_gtk_actions_menubar(window.actions), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(layout), bar, FALSE, FALSE, 0);
-    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
-    gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(scroll), GTK_SHADOW_IN);
-    gtk_container_add(GTK_CONTAINER(scroll), window.view);
-    gtk_box_pack_start(GTK_BOX(layout), scroll, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(layout), drill_gtk_table_widget(window.table), TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(layout), status_bar(&window), FALSE, FALSE, 0);
     g_signal_connect(window.window, "focus-out-event", G_CALLBACK(focus_lost), &window);
     g_signal_connect(window.window, "key-release-event", G_CALLBACK(key_released), &window);
@@ -291,6 +301,7 @@ int drill_native_run(DrillModel *model) {
     gtk_widget_show_all(window.window);
     window.timer = g_timeout_add(25, refresh, &window);
     gtk_main();
+    drill_gtk_table_free(window.table);
     drill_gtk_actions_free(window.actions);
     return 0;
 }

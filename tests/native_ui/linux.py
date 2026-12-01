@@ -1,6 +1,7 @@
 """Drive GTK through real X11 input and inspect its public AT-SPI interfaces."""
 
 from collections import deque
+from configparser import ConfigParser
 import json
 import os
 from pathlib import Path
@@ -115,13 +116,18 @@ class Window:
     def query(self, text):
         self.desktop.click(self.entry)
         xdotool("key", "ctrl+a", "BackSpace")
-        xdotool("type", "--clearmodifiers", "--", text)
+        if text:
+            xdotool("type", "--clearmodifiers", "--", text)
 
     def row_count(self):
         return self.desktop.prop(self.table, "Table", "NRows")
 
-    def cell(self, row):
-        return self.desktop.call(self.table, "Table", "GetAccessibleAt", "ii", row, 0)
+    def cell(self, row, table=None):
+        return self.desktop.call(table or self.table, "Table", "GetAccessibleAt", "ii", row, 0)
+
+    def set_view(self, label):
+        self.desktop.click(self.desktop.widget(self.frame, "View"))
+        self.desktop.click(self.desktop.widget(self.frame, label))
 
     def selected(self):
         return self.desktop.call(self.table, "Table", "GetSelectedRows")
@@ -129,8 +135,8 @@ class Window:
     def entry_text(self):
         return self.desktop.call(self.entry, "Text", "GetText", "ii", 0, -1)
 
-    def cell_name(self, row):
-        cell = self.cell(row)
+    def cell_name(self, row, table=None):
+        cell = self.cell(row, table)
         # The name column packs both an icon and a text renderer. GTK3
         # exposes each renderer as a child of the container cell.
         name = self.desktop.name(cell)
@@ -148,14 +154,124 @@ class Window:
         self.desktop.click(self.cell(0), count=2)
 
 
-def check_window(root, marker):
+def check_views(window, root, first, second):
+    api = window.desktop
+    window.set_view("Grid")
+    grid = api.widget(window.frame, "Search results grid", "Selection")
+
+    def grid_selected():
+        item = api.call(grid, "Selection", "GetSelectedChild", "i", 0)
+        return api.call(item, "Text", "GetText", "ii", 0, -1)
+
+    wait("selected result in grid", grid_selected, first)
+    tiles = api.children(grid)
+    assert [api.call(tile, "Text", "GetText", "ii", 0, -1) for tile in tiles] == [second, first]
+    grid_positions = [api.call(tile, "Component", "GetExtents", "u", 0)[:2] for tile in tiles]
+    assert grid_positions[0][0] < grid_positions[1][0] and grid_positions[0][1] == grid_positions[1][1]
+
+    window.set_view("List")
+    wait("list has only a name column", lambda: api.prop(window.table, "Table", "NColumns"), 1)
+    wait("selected result in list", window.selected, [1])
+
+    window.set_view("Tree")
+    tree = api.widget(window.frame, "Search results tree", "Table")
+
+    def visible_tree_names():
+        return [window.cell_name(row, tree) for row in range(api.prop(tree, "Table", "NRows"))]
+
+    def tree_selected():
+        rows = api.call(tree, "Table", "GetSelectedRows")
+        return [window.cell_name(row, tree) for row in rows]
+
+    wait("selected result in tree", tree_selected, [first])
+    names = visible_tree_names()
+    assert names.index(root.name) < names.index(second) < names.index(first), names
+    # GTK's native disclosure action leaves the selected descendant in place
+    # until the branch collapses, unlike clicking the parent label first.
+    parent = window.cell(names.index(root.name), tree)
+    assert api.call(parent, "Action", "DoAction", "i", 0)
+    wait("disclosed tree node can collapse", lambda: first in visible_tree_names(), False)
+
+    window.set_view("Table")
+    wait("table restores the hidden tree selection", window.selected, [1])
+    window.set_view("Tree")
+    wait("view round trip leaves the branch collapsed", lambda: first in visible_tree_names(), False)
+    parent = window.cell(visible_tree_names().index(root.name), tree)
+    assert api.call(parent, "Action", "DoAction", "i", 0)
+    wait("reopened tree restores the selected file", tree_selected, [first])
+
+    window.set_view("Table")
+    wait("table restores all columns", lambda: api.prop(window.table, "Table", "NColumns"), 4)
+    wait("table retains the sorted selection across views", window.selected, [1])
+
+    header = api.call(window.table, "Table", "GetColumnHeader", "i", 0)
+    api.click(header)
+    wait("ascending table after the view round trip", window.names, [first, second])
+    window.set_view("Tree")
+    wait("tree selection survives a change in sibling order", tree_selected, [first])
+    wait("tree applies the new sibling order", lambda: visible_tree_names()[-2:], [first, second])
+
+    window.set_view("Table")
+    api.click(header)
+    wait("descending table restored", window.names, [second, first])
+    wait("selection survives restoring table order", window.selected, [1])
+
+    window.set_view("Tree")
+    window.query("drill_native_unique*.txt")
+    wait("fresh tree starts without a selection", tree_selected, [])
+    wait("fresh tree discloses results without input", lambda: visible_tree_names()[-2:], [second, first])
+    for key, selected in (
+        ("Down", [second]), ("Down", [first]), ("Up", [second]), ("Up", []),
+        ("Down", [second]), ("Down", [first]),
+    ):
+        xdotool("key", key)
+        wait(f"search entry {key} crosses only actionable tree results", tree_selected, selected)
+    parent = window.cell(visible_tree_names().index(root.name), tree)
+    api.click(parent, count=2)
+    wait("synthetic folder label can collapse the branch", lambda: first in visible_tree_names(), False)
+    window.set_view("Table")
+    wait("synthetic folder label preserves the selected result", window.selected, [1])
+
+
+def check_display_preferences(window, config_path):
+    api = window.desktop
+    xdotool("key", "ctrl+comma")
+    dialog = api.widget(api.registry, "Interface")
+    options = {
+        "Highlight matching text": "highlight_matches",
+        "Right-align Size and Date in a monospaced font": "monospaced_metadata_columns",
+    }
+
+    def checked(box):
+        # AT-SPI encodes the CHECKED state at bit 4.
+        return bool(api.call(box, "Accessible", "GetState")[0] & (1 << 4))
+
+    for label, key in options.items():
+        box = api.widget(dialog, label)
+        wait(f"{label} defaults on", lambda: checked(box), True)
+        api.click(box)
+        wait(f"{label} can be disabled", lambda: checked(box), False)
+        config = ConfigParser()
+        config.read(config_path)
+        assert not config.getboolean("Interface", key)
+        api.click(box)
+        wait(f"{label} can be re-enabled", lambda: checked(box), True)
+
+    api.click(api.widget(dialog, "Close"))
+    wait("display preferences preserve the selected row", window.selected, [1])
+
+
+def check_window(root, marker, interface_config):
     window = Window()
     api = window.desktop
-    status = api.widget(window.frame, "Type to search", "Text")
     scope = api.widget(window.frame, "Search in", "Selection")
     first = "drill_native_unique_a.txt"
     second = "drill_native_unique_z.txt"
     files = sorted([first, second, "drill_native_unique.md"])
+
+    wait("blank startup results", lambda: sorted(window.names()), files)
+    wait("blank startup text", window.entry_text, "")
+    status = api.widget(window.frame, "3 results", "Text")
 
     # Verify initial focus, incremental queries and a glob in the actual entry.
     xdotool("type", "drill_native_unique")
@@ -174,6 +290,8 @@ def check_window(root, marker):
     api.click(header)
     wait("descending names", window.names, [second, first])
     wait("selection follows file across sort", window.selected, [1])
+    check_views(window, root, first, second)
+    check_display_preferences(window, interface_config)
     api.click(window.cell(1))
     xdotool("key", "ctrl+c")
     api.click(window.entry)
@@ -223,11 +341,12 @@ def check_window(root, marker):
     # previous scan behind, including one that was stopped at its page limit.
     for index in range(10001):
         (root / f"paged-{index:05}.txt").touch()
-    for button, expected_count, expected_status in (
-        ("Continue", 10001, "10001 results"),
-        ("Stop", 10000, "Stopped · 10000 results"),
+    browse_count = sum(1 for _ in root.rglob("*"))
+    for query, button, expected_count, expected_status in (
+        ("", "Continue", browse_count, f"{browse_count} results"),
+        ("paged-*", "Stop", 10000, "Stopped · 10000 results"),
     ):
-        window.query("paged-*")
+        window.query(query)
         wait("paused search", lambda: api.name(status), "10000 results · More results available",
              timeout=60)
         wait("first page", window.row_count, 10000)
@@ -235,15 +354,20 @@ def check_window(root, marker):
         # by role so a hidden menu item cannot satisfy the test.
         control = api.widget(window.frame, button, role=ROLE_BUTTON)
         if button == "Continue":
-            # A fresh walk would find only 10,000 files. The original scan
-            # already delivered this row and must retain it when resumed.
-            delivered = root / window.cell_name(0)
+            window.set_view("List")
+            wait("switching view keeps the scan paused", lambda: api.name(status),
+                 "10000 results · More results available")
+            # The original scan already delivered this file and must retain
+            # its row when resumed, even though a new scan could not find it.
+            names = (window.cell_name(index) for index in range(10000))
+            delivered = root / next(name for name in names if name.startswith("paged-"))
             delivered.unlink()
         api.click(control)
         wait("search after " + button, lambda: api.name(status), expected_status)
         wait("delivered rows after " + button, window.row_count, expected_count)
         if button == "Continue":
             delivered.touch()
+            window.set_view("Table")
         window.query(first)
         wait("replacement count", window.row_count, 1)
         wait("replacement query", window.names, [first])
@@ -272,7 +396,7 @@ def test(binary):
                    XDG_DATA_HOME=str(apps.parent), LC_ALL="C.UTF-8")
         process = subprocess.Popen([binary, "--root", root], env=env)
         try:
-            check_window(root, marker)
+            check_window(root, marker, home / "config/drill/interface.ini")
             assert process.wait(timeout=10) == 0, "Escape must close the application"
         finally:
             if process.poll() is None:
@@ -280,6 +404,8 @@ def test(binary):
                 process.wait()
         from linux_geometry import check_geometry
         check_geometry(binary, root, env, xdotool, wait)
+        from linux_search_settings import check_search_settings
+        check_search_settings(binary, root, env, Window, xdotool, wait)
 
 
 if __name__ == "__main__":

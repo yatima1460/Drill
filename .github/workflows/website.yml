@@ -1,33 +1,5 @@
 name: Website
 on:
-  pull_request:
-    paths:
-      - 'docs/**/*.html'
-      - 'docs/**/*.css'
-      - 'docs/**/*.js'
-      - 'docs/**/*.mjs'
-      - 'docs/**/*.svg'
-      - 'docs/**/*.png'
-      - 'docs/**/*.jpg'
-      - 'docs/**/*.jpeg'
-      - 'docs/**/*.webp'
-      - 'docs/**/*.avif'
-      - 'docs/**/*.gif'
-      - 'docs/**/*.ico'
-      - 'docs/**/*.woff'
-      - 'docs/**/*.woff2'
-      - 'docs/**/*.ttf'
-      - 'docs/**/*.webmanifest'
-      - 'docs/**/*.json'
-      - 'docs/CNAME'
-      - 'docs/robots.txt'
-      - 'tools/website-ci/**'
-      - '.github/workflows/website.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'tools/website-ci/**'
-      - '.github/workflows/website.yml'
   workflow_call:
 permissions:
   contents: read

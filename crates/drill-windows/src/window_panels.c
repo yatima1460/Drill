@@ -10,11 +10,12 @@
 enum {
     PANEL_AUTO = 6101, PANEL_LIGHT, PANEL_DARK, PANEL_EXE, PANEL_APPIMAGE,
     PANEL_SYNTAX, PANEL_DETAILS, PANEL_GLOB_LINK, PANEL_REGEX_LINK,
-    PANEL_APPEARANCE_LABEL, PANEL_ICONS_LABEL
+    PANEL_APPEARANCE_LABEL, PANEL_ICONS_LABEL, PANEL_HIGHLIGHT, PANEL_MONOSPACE, PANEL_DISPLAY_LABEL,
+    PANEL_PAGE_ENABLED = 6120, PANEL_PAGE_SIZE_LABEL, PANEL_PAGE_SIZE
 };
 
 static const WCHAR panel_syntax[] =
-    L"Files searches file and folder names. An empty Apps search lists applications.\r\n\r\n"
+    L"An empty Files search lists files and folders. An empty Apps search lists applications.\r\n\r\n"
     L"Use a lowercase prefix at the start of the query. Without a prefix, an asterisk "
     L"selects wildcard search. Otherwise Drill searches for words.\r\n\r\n"
     L"Words\r\nEvery word must occur somewhere in the name, in any order. Matching ignores "
@@ -40,8 +41,8 @@ static const WCHAR panel_more[] =
     L"item one or more times. Rust regexes exclude look-around and backreferences.";
 
 typedef struct {
-    bool settings, exe, appimage, dark, created;
-    unsigned appearance;
+    bool settings, dark, created;
+    const DWORD *prefs;
 } DrillPanelInit;
 
 static HWND panel_control(HWND dialog, int id, const WCHAR *class_name, const WCHAR *text, DWORD style) {
@@ -58,12 +59,18 @@ static bool panel_preferences(HWND dialog, const DrillPanelInit *initial) {
         !panel_control(dialog, PANEL_DARK, L"BUTTON", L"Dark", BS_AUTORADIOBUTTON) ||
         !panel_control(dialog, PANEL_ICONS_LABEL, L"STATIC", L"Embedded icons", WS_GROUP) ||
         !panel_control(dialog, PANEL_EXE, L"BUTTON", L"Show EXE icons", WS_TABSTOP | BS_AUTOCHECKBOX) ||
-        !panel_control(dialog, PANEL_APPIMAGE, L"BUTTON", L"Show AppImage icons", WS_TABSTOP | BS_AUTOCHECKBOX)) {
+        !panel_control(dialog, PANEL_APPIMAGE, L"BUTTON", L"Show AppImage icons", WS_TABSTOP | BS_AUTOCHECKBOX) ||
+        !panel_control(dialog, PANEL_DISPLAY_LABEL, L"STATIC", L"Results", WS_GROUP) ||
+        !panel_control(dialog, PANEL_HIGHLIGHT, L"BUTTON", L"Highlight matching text", WS_TABSTOP | BS_AUTOCHECKBOX) ||
+        !panel_control(dialog, PANEL_MONOSPACE, L"BUTTON", L"Right-align Size and Date in a monospaced font",
+                       WS_TABSTOP | BS_AUTOCHECKBOX)) {
         return false;
     }
-    CheckRadioButton(dialog, PANEL_AUTO, PANEL_DARK, PANEL_AUTO + (int)initial->appearance);
-    CheckDlgButton(dialog, PANEL_EXE, initial->exe ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(dialog, PANEL_APPIMAGE, initial->appimage ? BST_CHECKED : BST_UNCHECKED);
+    CheckRadioButton(dialog, PANEL_AUTO, PANEL_DARK, PANEL_AUTO + (int)initial->prefs[WIN_APPEARANCE]);
+    CheckDlgButton(dialog, PANEL_EXE, initial->prefs[WIN_EXE_ICONS] ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dialog, PANEL_APPIMAGE, initial->prefs[WIN_APPIMAGE_ICONS] ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dialog, PANEL_HIGHLIGHT, initial->prefs[WIN_HIGHLIGHT] ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dialog, PANEL_MONOSPACE, initial->prefs[WIN_MONOSPACE] ? BST_CHECKED : BST_UNCHECKED);
     return true;
 }
 
@@ -98,6 +105,9 @@ static void panel_layout(HWND dialog) {
         panel_move(dialog, PANEL_ICONS_LABEL, 10, 45, 180, 11);
         panel_move(dialog, PANEL_EXE, 12, 60, 190, 12);
         panel_move(dialog, PANEL_APPIMAGE, 12, 76, 190, 12);
+        panel_move(dialog, PANEL_DISPLAY_LABEL, 10, 96, 180, 11);
+        panel_move(dialog, PANEL_HIGHLIGHT, 12, 112, width - 24, 12);
+        panel_move(dialog, PANEL_MONOSPACE, 12, 128, width - 24, 12);
     } else if (GetDlgItem(dialog, PANEL_SYNTAX)) {
         bool more = IsDlgButtonChecked(dialog, PANEL_DETAILS) == BST_CHECKED;
         int bottom = height - (more ? 46 : 26);
@@ -116,12 +126,14 @@ void drill_panel_apply(HWND dialog, bool dark) {
     BOOL title_dark = dark;
     DwmSetWindowAttribute(dialog, DRILL_DWM_DARK_TITLE, &title_dark, sizeof(title_dark));
     // Classic check/radio controls honor WM_CTLCOLORSTATIC when the app supplies colors.
-    for (int i = PANEL_AUTO; i <= PANEL_DETAILS; ++i) {
+    for (int i = PANEL_AUTO; i <= PANEL_MONOSPACE; ++i) {
         HWND child = GetDlgItem(dialog, i);
         if (child && i != PANEL_SYNTAX) {
             SetWindowTheme(child, dark ? L"" : NULL, dark ? L"" : NULL);
         }
     }
+    HWND page_enabled = GetDlgItem(dialog, PANEL_PAGE_ENABLED);
+    if (page_enabled) SetWindowTheme(page_enabled, dark ? L"" : NULL, dark ? L"" : NULL);
     RedrawWindow(dialog, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
 }
 
@@ -134,6 +146,14 @@ static void panel_toggle_details(HWND dialog) {
     SetWindowTextW(edit, full);
     panel_layout(dialog);
     SendMessageW(edit, EM_LINESCROLL, 0, more ? SendMessageW(edit, EM_GETLINECOUNT, 0, 0) : 0);
+}
+
+static INT_PTR panel_background(HWND dialog, HDC dc) {
+    if (!GetWindowLongPtrW(dialog, DWLP_USER)) return FALSE;
+    SetTextColor(dc, RGB(242, 242, 242));
+    SetBkColor(dc, RGB(32, 32, 32));
+    SetDCBrushColor(dc, RGB(32, 32, 32));
+    return (INT_PTR)GetStockObject(DC_BRUSH);
 }
 
 static INT_PTR CALLBACK drill_panel_proc(HWND dialog, UINT message, WPARAM wp, LPARAM lp) {
@@ -167,14 +187,7 @@ static INT_PTR CALLBACK drill_panel_proc(HWND dialog, UINT message, WPARAM wp, L
     case WM_CTLCOLORDLG:
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLOREDIT:
-        if (GetWindowLongPtrW(dialog, DWLP_USER)) {
-            HDC dc = (HDC)wp;
-            SetTextColor(dc, RGB(242, 242, 242));
-            SetBkColor(dc, RGB(32, 32, 32));
-            SetDCBrushColor(dc, RGB(32, 32, 32));
-            return (INT_PTR)GetStockObject(DC_BRUSH);
-        }
-        break;
+        return panel_background(dialog, (HDC)wp);
     case WM_COMMAND: {
         int id = LOWORD(wp);
         if (id == IDCANCEL) {
@@ -185,9 +198,12 @@ static INT_PTR CALLBACK drill_panel_proc(HWND dialog, UINT message, WPARAM wp, L
         HWND owner = GetWindow(dialog, GW_OWNER);
         if (id >= PANEL_AUTO && id <= PANEL_DARK) {
             CheckRadioButton(dialog, PANEL_AUTO, PANEL_DARK, id);
-            SendMessageW(owner, DRILL_WM_SET_PREF, 0, id - PANEL_AUTO);
+            SendMessageW(owner, DRILL_WM_SET_PREF, WIN_APPEARANCE, id - PANEL_AUTO);
         } else if (id == PANEL_EXE || id == PANEL_APPIMAGE) {
-            SendMessageW(owner, DRILL_WM_SET_PREF, id == PANEL_EXE ? 1 : 2,
+            SendMessageW(owner, DRILL_WM_SET_PREF, id == PANEL_EXE ? WIN_EXE_ICONS : WIN_APPIMAGE_ICONS,
+                         IsDlgButtonChecked(dialog, id) == BST_CHECKED);
+        } else if (id == PANEL_HIGHLIGHT || id == PANEL_MONOSPACE) {
+            SendMessageW(owner, DRILL_WM_SET_PREF, id == PANEL_HIGHLIGHT ? WIN_HIGHLIGHT : WIN_MONOSPACE,
                          IsDlgButtonChecked(dialog, id) == BST_CHECKED);
         } else if (id == PANEL_DETAILS) {
             panel_toggle_details(dialog);
@@ -214,13 +230,15 @@ static INT_PTR CALLBACK drill_panel_proc(HWND dialog, UINT message, WPARAM wp, L
     return FALSE;
 }
 
-HWND drill_panel_show(HWND owner, HWND previous, bool settings, unsigned appearance,
-                      bool exe, bool appimage, bool dark) {
-    if (previous && IsWindow(previous)) {
-        ShowWindow(previous, IsIconic(previous) ? SW_RESTORE : SW_SHOW);
-        SetForegroundWindow(previous);
-        return previous;
-    }
+static bool panel_raise(HWND dialog) {
+    if (!dialog || !IsWindow(dialog)) return false;
+    ShowWindow(dialog, IsIconic(dialog) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(dialog);
+    return true;
+}
+
+static HWND panel_create(HWND owner, bool settings, SHORT width, SHORT height,
+                         DLGPROC procedure, LPARAM initial) {
     // Standard dialog template followed by its variable-length WORD fields.
     DECLSPEC_ALIGN(4) struct {
         DLGTEMPLATE dialog;
@@ -229,15 +247,25 @@ HWND drill_panel_show(HWND owner, HWND previous, bool settings, unsigned appeara
     } layout = { {0}, 0, 0, 0, 9, L"Segoe UI" };
     layout.dialog.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_CENTER | DS_SETFONT |
         (settings ? DS_MODALFRAME : WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
-    layout.dialog.cx = settings ? 223 : 318;
-    layout.dialog.cy = settings ? 124 : 305;
-    DrillPanelInit initial = { settings, exe, appimage, dark, false, appearance };
-    HWND dialog = CreateDialogIndirectParamW(GetModuleHandleW(NULL), &layout.dialog, owner,
-                                             drill_panel_proc, (LPARAM)&initial);
-    if (dialog && !initial.created) {
+    layout.dialog.cx = width;
+    layout.dialog.cy = height;
+    return CreateDialogIndirectParamW(GetModuleHandleW(NULL), &layout.dialog, owner, procedure, initial);
+}
+
+static HWND panel_finish(HWND dialog, bool created) {
+    if (dialog && !created) {
         DestroyWindow(dialog);
         return NULL;
     }
     if (dialog) ShowWindow(dialog, SW_SHOW);
     return dialog;
+}
+
+HWND drill_panel_show(HWND owner, HWND previous, bool settings,
+                      const DWORD prefs[WIN_PREF_COUNT], bool dark) {
+    if (panel_raise(previous)) return previous;
+    DrillPanelInit initial = { settings, dark, false, prefs };
+    HWND dialog = panel_create(owner, settings, settings ? 244 : 318, settings ? 171 : 305,
+                               drill_panel_proc, (LPARAM)&initial);
+    return panel_finish(dialog, initial.created);
 }

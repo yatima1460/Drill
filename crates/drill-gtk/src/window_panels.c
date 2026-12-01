@@ -10,17 +10,20 @@
 void drill_desktop_theme_observe(GCancellable *stop, void (*publish)(gint, gpointer), gpointer data);
 enum Appearance { AUTOMATIC, LIGHT, DARK };
 static const char *const appearances[] = {"Auto", "Light", "Dark"};
-static const char *const icon_keys[] = {"embedded_exe_icons", "embedded_appimage_icons"};
+typedef enum { EXE_ICONS, APPIMAGE_ICONS, MATCH_HIGHLIGHT, MONOSPACED_METADATA, OPTION_COUNT } InterfaceOption;
+static const char *const option_keys[OPTION_COUNT] = {
+    "embedded_exe_icons", "embedded_appimage_icons", "highlight_matches", "monospaced_metadata_columns"
+};
 
 struct DrillGtkPanels {
     GtkWindow *parent;
     GtkWidget *interface;
     GtkWidget *syntax;
-    void (*icons_changed)(void *);
+    void (*option_changed)(void *, gboolean);
     void *context;
     char *config;
     enum Appearance appearance;
-    gboolean icons[2];
+    gboolean options[OPTION_COUNT];
     GCancellable *stop;
     GThread *observer;
     gint portal_theme; // Written by the observer. Read on the GTK thread.
@@ -35,8 +38,8 @@ static void save_preferences(DrillGtkPanels *panels) {
     }
     g_autoptr(GKeyFile) file = g_key_file_new();
     g_key_file_set_string(file, "Interface", "appearance", appearances[panels->appearance]);
-    for (guint i = 0; i < G_N_ELEMENTS(icon_keys); i++)
-        g_key_file_set_boolean(file, "Interface", icon_keys[i], panels->icons[i]);
+    for (guint i = 0; i < OPTION_COUNT; i++)
+        g_key_file_set_boolean(file, "Interface", option_keys[i], panels->options[i]);
     g_autoptr(GError) error = NULL;
     if (!g_key_file_save_to_file(file, panels->config, &error))
         g_warning("Could not save Drill preferences: %s", error->message);
@@ -83,10 +86,10 @@ static void import_released_preferences(DrillGtkPanels *panels) {
             set_appearance(panels, value);
             imported = TRUE;
         }
-        for (guint i = 0; i < G_N_ELEMENTS(icon_keys); i++) {
-            if (g_str_equal(key, icon_keys[i]) &&
+        for (guint i = EXE_ICONS; i <= APPIMAGE_ICONS; i++) {
+            if (g_str_equal(key, option_keys[i]) &&
                 (g_str_equal(value, "true") || g_str_equal(value, "false"))) {
-                panels->icons[i] = g_str_equal(value, "true");
+                panels->options[i] = g_str_equal(value, "true");
                 imported = TRUE;
             }
         }
@@ -105,10 +108,10 @@ static void read_preferences(DrillGtkPanels *panels) {
     }
     g_autofree char *appearance = g_key_file_get_string(file, "Interface", "appearance", NULL);
     set_appearance(panels, appearance);
-    for (guint i = 0; i < G_N_ELEMENTS(icon_keys); i++) {
-        gboolean enabled = g_key_file_get_boolean(file, "Interface", icon_keys[i], &error);
+    for (guint i = 0; i < OPTION_COUNT; i++) {
+        gboolean enabled = g_key_file_get_boolean(file, "Interface", option_keys[i], &error);
         if (!error)
-            panels->icons[i] = enabled;
+            panels->options[i] = enabled;
         g_clear_error(&error);
     }
 }
@@ -141,12 +144,13 @@ void drill_gtk_panels_update(DrillGtkPanels *panels) {
     panels->applied = theme;
 }
 
-DrillGtkPanels *drill_gtk_panels_new(GtkWindow *parent, void (*icons_changed)(void *), void *context) {
+DrillGtkPanels *drill_gtk_panels_new(GtkWindow *parent, void (*option_changed)(void *, gboolean), void *context) {
     DrillGtkPanels *panels = g_new0(DrillGtkPanels, 1);
     panels->parent = parent;
     panels->context = context;
-    panels->icons_changed = icons_changed;
-    panels->icons[0] = panels->icons[1] = TRUE;
+    panels->option_changed = option_changed;
+    for (guint i = 0; i < OPTION_COUNT; i++)
+        panels->options[i] = TRUE;
     panels->config = g_build_filename(g_get_user_config_dir(), "drill", "interface.ini", NULL);
     read_preferences(panels);
     panels->applied = -1;
@@ -168,8 +172,11 @@ void drill_gtk_panels_free(DrillGtkPanels *panels) {
     g_free(panels);
 }
 
-gboolean drill_gtk_exe_icons(const DrillGtkPanels *panels) { return panels->icons[0]; }
-gboolean drill_gtk_appimage_icons(const DrillGtkPanels *panels) { return panels->icons[1]; }
+gboolean drill_gtk_exe_icons(const DrillGtkPanels *panels) { return panels->options[EXE_ICONS]; }
+gboolean drill_gtk_appimage_icons(const DrillGtkPanels *panels) { return panels->options[APPIMAGE_ICONS]; }
+
+gboolean drill_gtk_highlight_matches(const DrillGtkPanels *panels) { return panels->options[MATCH_HIGHLIGHT]; }
+gboolean drill_gtk_monospaced_metadata(const DrillGtkPanels *panels) { return panels->options[MONOSPACED_METADATA]; }
 
 static GtkWidget *create_dialog(DrillGtkPanels *panels, GtkWidget **slot, const char *title) {
     *slot = gtk_dialog_new_with_buttons(title, panels->parent, GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -188,11 +195,11 @@ static void changed_appearance(GtkToggleButton *button, DrillGtkPanels *panels) 
     save_preferences(panels);
 }
 
-static void changed_icons(GtkToggleButton *button, DrillGtkPanels *panels) {
+static void changed_option(GtkToggleButton *button, DrillGtkPanels *panels) {
     guint index = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "choice"));
-    panels->icons[index] = gtk_toggle_button_get_active(button);
+    panels->options[index] = gtk_toggle_button_get_active(button);
     save_preferences(panels);
-    panels->icons_changed(panels->context);
+    panels->option_changed(panels->context, index <= APPIMAGE_ICONS);
 }
 
 static GtkWidget *section(GtkWidget *box, const char *markup) {
@@ -228,12 +235,17 @@ void drill_gtk_show_interface(DrillGtkPanels *panels) {
     }
     GtkWidget *heading = section(content, "<b>Embedded icons</b>");
     gtk_widget_set_margin_top(heading, 8);
-    const char *labels[] = {"Show EXE icons", "Show AppImage icons"};
-    for (guint i = 0; i < G_N_ELEMENTS(labels); i++) {
+    const char *labels[OPTION_COUNT] = {
+        "Show EXE icons", "Show AppImage icons", "Highlight matching text",
+        "Right-align Size and Date in a monospaced font"
+    };
+    for (guint i = 0; i < OPTION_COUNT; i++) {
+        if (i == MATCH_HIGHLIGHT)
+            gtk_widget_set_margin_top(section(content, "<b>Results</b>"), 8);
         GtkWidget *choice = gtk_check_button_new_with_label(labels[i]);
-        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(choice), panels->icons[i]);
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(choice), panels->options[i]);
         g_object_set_data(G_OBJECT(choice), "choice", GUINT_TO_POINTER(i));
-        g_signal_connect(choice, "toggled", G_CALLBACK(changed_icons), panels);
+        g_signal_connect(choice, "toggled", G_CALLBACK(changed_option), panels);
         gtk_box_pack_start(GTK_BOX(content), choice, FALSE, FALSE, 0);
     }
     gtk_widget_show_all(panels->interface);
@@ -252,7 +264,7 @@ void drill_gtk_show_syntax(DrillGtkPanels *panels) {
     GtkWidget *body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 16);
     gtk_container_set_border_width(GTK_CONTAINER(body), 16);
     gtk_container_add(GTK_CONTAINER(scroll), body);
-    section(body, "Files searches file and folder names. An empty Apps search lists applications.");
+    section(body, "An empty Files search lists files and folders. An empty Apps search lists applications.");
     section(body, "Use a lowercase prefix at the start of the query. Without a prefix, an asterisk "
                   "selects wildcard search. Otherwise Drill searches for words.");
     section(body, "<b>Words</b>\nEvery word must occur somewhere in the name, in any order. "

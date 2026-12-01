@@ -1,6 +1,8 @@
-//! Shared search and table model for the Win32 and GTK desktop frontends.
+//! Shared search and result model for the Win32 and GTK desktop frontends.
 #![cfg(any(windows, target_os = "linux", test))]
 
+#[path = "../../drill-query/ffi/highlight.rs"]
+mod highlight;
 mod icons;
 #[cfg(target_os = "linux")]
 mod linux_apps;
@@ -14,12 +16,14 @@ mod search;
 mod test_directory;
 #[cfg(test)]
 mod tests;
+mod tree;
 
 use icons::IconResult;
 use model::Model;
 use rows::Column;
 use std::ffi::{c_char, c_int, c_uint, CStr};
 use std::time::Instant;
+use tree::DrillTreeNode;
 
 #[cfg(windows)]
 type DrillPathChar = u16;
@@ -105,6 +109,11 @@ extern "C" fn drill_continue(model: &mut Model) {
 }
 
 #[no_mangle]
+extern "C" fn drill_model_set_page_size(model: &mut Model, limit: u32) {
+    model.set_page_size(limit as usize);
+}
+
+#[no_mangle]
 extern "C" fn drill_sort(model: &mut Model, column: c_uint) {
     let column = match column {
         0 => Column::Name,
@@ -130,6 +139,11 @@ extern "C" fn drill_row_id(model: &Model, index: usize) -> u64 {
 }
 
 #[no_mangle]
+extern "C" fn drill_row_index(model: &Model, id: u64) -> usize {
+    model.rows.index_of(id).unwrap_or(usize::MAX)
+}
+
+#[no_mangle]
 unsafe extern "C" fn drill_row(model: &Model, id: u64, out: *mut DrillRow) -> bool {
     let Some(row) = model.rows.get(id) else {
         return false;
@@ -139,6 +153,51 @@ unsafe extern "C" fn drill_row(model: &Model, id: u64, out: *mut DrillRow) -> bo
     }
     // SAFETY: out is the caller's writable DrillRow.
     unsafe { out.write(row.native()) };
+    true
+}
+
+#[no_mangle]
+extern "C" fn drill_tree_revision(model: &Model) -> u64 {
+    model.rows.revision()
+}
+
+#[no_mangle]
+extern "C" fn drill_tree_order_revision(model: &Model) -> u64 {
+    model.rows.order_revision()
+}
+
+#[no_mangle]
+extern "C" fn drill_tree_node_count(model: &mut Model) -> usize {
+    model.tree.sync(&model.rows)
+}
+
+#[no_mangle]
+unsafe extern "C" fn drill_tree_node(model: &Model, index: usize, out: *mut DrillTreeNode) -> bool {
+    if model.tree.revision() != model.rows.revision() || out.is_null() {
+        return false;
+    }
+    let Some(node) = model.tree.node(&model.rows, index) else {
+        return false;
+    };
+    // SAFETY: out is the caller's writable DrillTreeNode.
+    unsafe { out.write(node) };
+    true
+}
+
+#[no_mangle]
+unsafe extern "C" fn drill_tree_row_node(
+    model: &Model,
+    insertion_index: usize,
+    out: *mut DrillTreeNode,
+) -> bool {
+    if model.tree.revision() != model.rows.revision() || out.is_null() {
+        return false;
+    }
+    let Some(node) = model.tree.row_node(&model.rows, insertion_index) else {
+        return false;
+    };
+    // SAFETY: out is the caller's writable DrillTreeNode.
+    unsafe { out.write(node) };
     true
 }
 

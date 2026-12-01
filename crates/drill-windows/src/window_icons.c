@@ -24,7 +24,7 @@ typedef struct {
 typedef struct {
     SRWLOCK lock;
     CONDITION_VARIABLE changed;
-    HWND table;
+    HWND table, tree;
     bool closing;
     DrillTypeJob jobs[TYPE_JOBS];
 } DrillTypeWorker;
@@ -33,14 +33,16 @@ typedef struct {
     uint64_t id;  // Embedded icons use the model's stable row ID. Types share an entry.
     DrillTypeName extension;
     uint64_t used;
+    int large_index;
 } DrillIconSlot;
 
 typedef struct DrillWinIcons {
-    HWND owner, table;
+    HWND owner, table, tree;
     DrillModel *model;
     DrillTypeWorker *worker;
-    HIMAGELIST images;
-    int file, folder, application, first_slot, count, size;
+    HIMAGELIST images, large_images;
+    int file, folder, application, large_file, large_folder, large_application;
+    int first_slot, count, size;
     uint64_t clock, generation;
     uint64_t misses[512];
     DrillIconSlot slots[ICON_SLOTS];
@@ -136,8 +138,10 @@ static DWORD WINAPI type_icon_thread(void *data) {
         AcquireSRWLockExclusive(&worker->lock);
         job->icon = icon;
         job->state = TYPE_DONE;
-        if (!worker->closing && GetPropW(worker->table, type_worker_property) == worker)
+        if (!worker->closing && GetPropW(worker->table, type_worker_property) == worker) {
             InvalidateRect(worker->table, NULL, FALSE);
+            InvalidateRect(worker->tree, NULL, FALSE);
+        }
     }
     ReleaseSRWLockExclusive(&worker->lock);
     for (unsigned i = 0; i < TYPE_JOBS; ++i)
@@ -147,12 +151,13 @@ static DWORD WINAPI type_icon_thread(void *data) {
     return 0;
 }
 
-static DrillTypeWorker *start_type_worker(HWND table) {
+static DrillTypeWorker *start_type_worker(HWND table, HWND tree) {
     DrillTypeWorker *worker = calloc(1, sizeof(*worker));
     if (!worker) return NULL;
     InitializeSRWLock(&worker->lock);
     InitializeConditionVariable(&worker->changed);
     worker->table = table;
+    worker->tree = tree;
     if (SetPropW(table, type_worker_property, worker)) {
         HANDLE thread = CreateThread(NULL, 0, type_icon_thread, worker, 0, NULL);
         if (thread) {
@@ -289,24 +294,36 @@ void drill_win_icons_reset(DrillWinIcons *icons) {
     }
     if (icons->images && icons->size == size) return;
     icons->size = size;
+    for (unsigned i = 0; i < ARRAYSIZE(icons->slots); ++i) icons->slots[i].large_index = -1;
     HIMAGELIST images = ImageList_Create(size, size, ILC_COLOR32 | ILC_MASK, 3, 8);
-    HIMAGELIST previous = icons->images;
+    HIMAGELIST previous = icons->images, previous_large = icons->large_images;
+    int large = min(2 * size, 256);
+    icons->large_images = ImageList_Create(large, large, ILC_COLOR32 | ILC_MASK, 3, 8);
+    if (icons->large_images) {
+        icons->large_file = stock_list_icon(icons->large_images, SIID_DOCNOASSOC);
+        icons->large_folder = stock_list_icon(icons->large_images, SIID_FOLDER);
+        icons->large_application = stock_list_icon(icons->large_images, SIID_APPLICATION);
+    }
     icons->images = images;
     icons->file = images ? stock_list_icon(images, SIID_DOCNOASSOC) : -1;
     icons->folder = images ? stock_list_icon(images, SIID_FOLDER) : -1;
     icons->application = images ? stock_list_icon(images, SIID_APPLICATION) : -1;
     icons->first_slot = images ? ImageList_GetImageCount(images) : 0;
     ListView_SetImageList(icons->table, images, LVSIL_SMALL);
+    ListView_SetImageList(icons->table, icons->large_images, LVSIL_NORMAL);
+    TreeView_SetImageList(icons->tree, images, TVSIL_NORMAL);
     if (previous) ImageList_Destroy(previous);
+    if (previous_large) ImageList_Destroy(previous_large);
 }
 
-DrillWinIcons *drill_win_icons_create(HWND owner, HWND table, DrillModel *model) {
+DrillWinIcons *drill_win_icons_create(HWND owner, HWND table, HWND tree, DrillModel *model) {
     DrillWinIcons *icons = calloc(1, sizeof(*icons));
     if (icons) {
         icons->owner = owner;
         icons->table = table;
+        icons->tree = tree;
         icons->model = model;
-        icons->worker = start_type_worker(table);
+        icons->worker = start_type_worker(table, tree);
         drill_win_icons_reset(icons);
     }
     return icons;
@@ -327,7 +344,12 @@ void drill_win_icons_destroy(DrillWinIcons *icons) {
     if (icons->images) {
         if (IsWindow(icons->table) && ListView_GetImageList(icons->table, LVSIL_SMALL) == icons->images)
             ListView_SetImageList(icons->table, NULL, LVSIL_SMALL);
+        if (IsWindow(icons->tree)) TreeView_SetImageList(icons->tree, NULL, TVSIL_NORMAL);
         ImageList_Destroy(icons->images);
+    }
+    if (icons->large_images) {
+        if (IsWindow(icons->table)) ListView_SetImageList(icons->table, NULL, LVSIL_NORMAL);
+        ImageList_Destroy(icons->large_images);
     }
     free(icons);
 }
@@ -339,7 +361,7 @@ static int find_list_icon(DrillWinIcons *icons, uint64_t id, const WCHAR *extens
         DrillIconSlot *slot = &icons->slots[i];
         if (slot->id == id && (id || same_icon_type(slot->extension, extension))) {
             slot->used = ++icons->clock;
-            return icons->first_slot + i;
+            return i;
         }
     }
     return -1;
@@ -355,24 +377,38 @@ static int store_list_icon(DrillWinIcons *icons, uint64_t id, const WCHAR *exten
     int position = icons->first_slot + slot;
     int index = ImageList_ReplaceIcon(icons->images,
         position < ImageList_GetImageCount(icons->images) ? position : -1, image);
+    if (index >= 0 && icons->large_images) {
+        icons->slots[slot].large_index =
+            ImageList_ReplaceIcon(icons->large_images, icons->slots[slot].large_index, image);
+    }
     DestroyIcon(image);
-    if (index < 0) return icons->file;
+    if (index < 0) return -1;
     if (slot == icons->count) ++icons->count;
     icons->slots[slot].id = id;
     icons->slots[slot].used = ++icons->clock;
     if (!id) memcpy(icons->slots[slot].extension, extension, (wcslen(extension) + 1) * sizeof(WCHAR));
-    return index;
+    return slot;
 }
 
-int drill_win_icons_get(DrillWinIcons *icons, uint64_t id, bool exe, bool appimage) {
-    if (!icons || !icons->images || !id) return -1;
+static int icon_index(const DrillWinIcons *icons, int slot, bool large, int fallback) {
+    if (slot < 0) return fallback;
+    int index = large ? icons->slots[slot].large_index : icons->first_slot + slot;
+    return index < 0 ? fallback : index;
+}
+
+int drill_win_icons_get(DrillWinIcons *icons, uint64_t id, bool exe, bool appimage, bool large) {
+    if (!icons || !(large ? icons->large_images : icons->images) || !id) return -1;
     DrillRow row;
     if (!drill_row(icons->model, id, &row)) return -1;
+    int file = large ? icons->large_file : icons->file;
+    int folder = large ? icons->large_folder : icons->folder;
+    int application = large ? icons->large_application : icons->application;
+    int fallback = row.app_bundle ? application : row.directory ? folder : file;
     const WCHAR *path = (const WCHAR *)row.path;
     DrillTypeName extension;
     icon_type_name(path, extension);
     int cached = find_list_icon(icons, id, NULL);
-    if (cached >= 0) return cached;
+    if (cached >= 0) return icon_index(icons, cached, large, fallback);
     // Copy the borrowed native path before any model mutation. Long or verbatim
     // paths still open losslessly and use a file-type icon for display.
     if (icons->misses[id % ARRAYSIZE(icons->misses)] != id && !icon_source_extension(extension)) {
@@ -380,7 +416,7 @@ int drill_win_icons_get(DrillWinIcons *icons, uint64_t id, bool exe, bool appima
         while (length < MAX_PATH && path[length]) ++length;
         if (length < MAX_PATH) {
             HICON image = request_shell_icon(icons, id, NULL, path, length, row.directory);
-            if (image) return store_list_icon(icons, id, NULL, image);
+            if (image) return icon_index(icons, store_list_icon(icons, id, NULL, image), large, fallback);
         }
     }
     bool embedded_file = (exe && same_icon_type(extension, L".exe")) ||
@@ -389,14 +425,12 @@ int drill_win_icons_get(DrillWinIcons *icons, uint64_t id, bool exe, bool appima
         uint8_t rgba[ICON_SIDE * ICON_SIDE * 4];
         if (drill_embedded_icon(icons->model, id, exe, appimage, rgba) == 1) {
             HICON image = rgba_result_icon(rgba);
-            if (image) return store_list_icon(icons, id, NULL, image);
+            if (image) return icon_index(icons, store_list_icon(icons, id, NULL, image), large, fallback);
         }
     }
-    if (row.app_bundle) return icons->application;
-    if (row.directory) return icons->folder;
-    if (!*extension) return icons->file;
+    if (row.app_bundle || row.directory || !*extension) return fallback;
     int index = find_list_icon(icons, 0, extension);
-    if (index >= 0) return index;
+    if (index >= 0) return icon_index(icons, index, large, fallback);
     HICON image = request_shell_icon(icons, 0, extension, NULL, 0, false);
-    return image ? store_list_icon(icons, 0, extension, image) : icons->file;
+    return image ? icon_index(icons, store_list_icon(icons, 0, extension, image), large, fallback) : fallback;
 }

@@ -114,8 +114,11 @@ private struct WindowInteractionTest {
             try exerciseWindow()
             try checkStreamingBacklog()
             try exerciseResultIcons()
+            try exerciseResultViews()
             try exercisePanels()
-            print("SwiftUI interaction checks passed for search, the results table, icons, menus and settings")
+            try exerciseSearchSettings()
+            try exerciseResultPagingSettings()
+            print("SwiftUI interaction checks passed for search, result views, icons, menus and settings")
         } catch {
             FileHandle.standardError.write(Data("SwiftUI window test failed: \(error)\n".utf8))
             exit(EXIT_FAILURE)
@@ -140,8 +143,12 @@ private struct WindowInteractionTest {
         app.finishLaunching()
         try checkResultActions()
         var opened: [URL] = []
+        guard let defaults = UserDefaults(suiteName: root.lastPathComponent) else {
+            throw WindowFailure("Missing test defaults")
+        }
+        defer { defaults.removePersistentDomain(forName: root.lastPathComponent) }
         // One hit per UI tick makes the in-flight states observable on a tiny real filesystem.
-        let model = SearchModel(root: root, pollBatchSize: 1, pageSize: 3) { opened.append($0) }
+        let model = SearchModel(root: root, defaults: defaults, pollBatchSize: 1, pageSize: 3) { opened.append($0) }
         model.waitAfterPoll = { _ in try await Task.sleep(nanoseconds: 30_000_000) }
         let window = makeSearchWindow(model: model, accessibilityEnabled: true)
         defer { window.orderOut(nil) }
@@ -156,6 +163,12 @@ private struct WindowInteractionTest {
         }
         guard let content = window.contentView, let field = editableField(in: content),
               window.makeFirstResponder(field) else { throw WindowFailure("Could not focus the search field") }
+        try driver.wait("The untouched Files window must render an initial page") {
+            model.canContinue && driver.rows().count == 3
+                && model.rows.contains { oldNames.contains($0.name) || newNames.contains($0.name) }
+        }
+        try require(model.query.isEmpty && field.stringValue.isEmpty,
+                    "The startup browse must keep the search field blank")
         // Both strings are canonically equivalent in Swift, but the second regex
         // character class also matches the ASCII file "e".
         try Data().write(to: folder.appendingPathComponent("e"))
@@ -234,6 +247,14 @@ private struct WindowInteractionTest {
         try require(!stopped.isEmpty && stopped.count < oldNames.count, "Stop must keep the partial results")
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
         try require(driver.rows() == stopped, "Rows continued changing after Stop")
+
+        try driver.replaceQuery(with: newKeys)
+        try driver.wait("No active query to clear") { model.isSearching && field.stringValue == "new" }
+        try driver.replaceQuery(with: [("\u{7f}", 51)])
+        try driver.wait("Clearing a typed query must restore the blank Files browse") {
+            model.canContinue && model.query.isEmpty && field.stringValue.isEmpty
+                && driver.rows().count == 3 && model.rows.contains { !newNames.contains($0.name) }
+        }
 
         // Escape closes the search window from either responder. Stop is a separate command.
         try driver.replaceQuery(with: newKeys)

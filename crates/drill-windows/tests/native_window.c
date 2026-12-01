@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "../src/adapters.h"
 
 static const char *stage = "startup";
 static bool use_msaa = true;
@@ -24,6 +25,7 @@ static const WCHAR *const files[] = {
     L"win-native-a-\U0001F9EA.txt", L"win-native-z.txt", L"win-native-m.exe", L"opened.marker", L"green test icon.exe"
 };
 static WCHAR paths[ARRAYSIZE(files)][MAX_PATH];
+static WCHAR tree_folders[2][MAX_PATH], tree_files[2][MAX_PATH];
 
 static void fail(const char *message) {
     fprintf(stderr, "Native window test failed during %s: %s (Win32 error %lu)\n", stage, message, GetLastError());
@@ -80,6 +82,10 @@ static void clean_up(void) {
     }
     for (unsigned i = 0; i < ARRAYSIZE(files); ++i) {
         if (*paths[i]) DeleteFileW(paths[i]);
+    }
+    for (unsigned i = 0; i < ARRAYSIZE(tree_folders); ++i) {
+        if (*tree_files[i]) DeleteFileW(tree_files[i]);
+        if (*tree_folders[i]) RemoveDirectoryW(tree_folders[i]);
     }
     if (*root) RemoveDirectoryW(root);
 }
@@ -469,6 +475,243 @@ static void search_and_sort(void) {
     results(3);
 }
 
+static void select_view(int view) {
+    static const WORD keys[] = {'T', 'G', 'L', 'R'};
+    MENUBARINFO bounds = {0};
+    bounds.cbSize = sizeof(bounds);
+    bool have_geometry = GetMenuBarInfo(window, OBJID_MENU, 3, &bounds) && !IsRectEmpty(&bounds.rcBar);
+    if (!have_geometry && !use_msaa) {
+        // Wine may omit menu geometry for another process. Use the same
+        // Win32 command ID as User32 delivers for menu activation.
+        message(window, WM_COMMAND, (WPARAM)(0x4001 + MENU_TABLE + view), 0);
+        return;
+    }
+    REQUIRE(have_geometry);
+    POINT center = {(bounds.rcBar.left + bounds.rcBar.right) / 2,
+                    (bounds.rcBar.top + bounds.rcBar.bottom) / 2};
+    click_point(window, center);
+    GUITHREADINFO thread = {0};
+    thread.cbSize = sizeof(thread);
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    do {
+        REQUIRE(GetGUIThreadInfo(app.dwThreadId, &thread));
+        if (thread.flags & GUI_INMENUMODE) break;
+    } while (retry(deadline));
+    REQUIRE(thread.flags & GUI_INMENUMODE);
+    key(keys[view], false);
+    do {
+        REQUIRE(GetGUIThreadInfo(app.dwThreadId, &thread));
+        if (!(thread.flags & GUI_INMENUMODE)) return;
+    } while (retry(deadline));
+    fail("View menu stayed open after selection");
+}
+
+static void test_result_views(void) {
+    stage = "switching native result views";
+    click_point(list, first_row());
+    selected(0);
+    copy_and_expect(paths[1]); // The previous test left the search in descending Name order.
+    HWND tree = control(window, 107, WC_TREEVIEWW);
+    REQUIRE(!IsWindowVisible(tree));
+    select_view(1);
+    REQUIRE(message(list, LVM_GETVIEW, 0, 0) == LV_VIEW_ICON);
+    REQUIRE(message(list, LVM_GETIMAGELIST, LVSIL_NORMAL, 0));
+    wait_for_focus(list);
+    selected(0);
+    copy_and_expect(paths[1]);
+
+    select_view(2);
+    REQUIRE(message(list, LVM_GETVIEW, 0, 0) == LV_VIEW_DETAILS && !IsWindowVisible(header));
+    REQUIRE(message(list, LVM_GETCOLUMNWIDTH, 0, 0) > 0);
+    REQUIRE(message(list, LVM_GETCOLUMNWIDTH, 1, 0) == 0);
+    selected(0);
+    copy_and_expect(paths[1]);
+
+    select_view(3);
+    REQUIRE(!IsWindowVisible(list) && IsWindowVisible(tree));
+    wait_for_focus(tree);
+    LRESULT item = message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0);
+    LRESULT parent = message(tree, TVM_GETNEXTITEM, TVGN_PARENT, item);
+    REQUIRE(item && parent && message(tree, TVM_GETCOUNT, 0, 0) > 3);
+    copy_and_expect(paths[1]);
+    message(tree, TVM_EXPAND, TVE_COLLAPSE, parent);
+    REQUIRE(!(message(tree, TVM_GETITEMSTATE, (WPARAM)parent, TVIS_EXPANDED) & TVIS_EXPANDED));
+    REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == parent);
+    select_view(0);
+    selected(0);
+    wait_for_focus(list);
+    copy_and_expect(paths[1]);
+    select_view(3);
+    REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == parent);
+    REQUIRE(!(message(tree, TVM_GETITEMSTATE, (WPARAM)parent, TVIS_EXPANDED) & TVIS_EXPANDED));
+    key('F', true);
+    wait_for_focus(edit);
+    key(VK_DOWN, false);
+    key(VK_UP, false);
+    expect_text(edit, L"win-native");
+    REQUIRE(!(message(tree, TVM_GETITEMSTATE, (WPARAM)parent, TVIS_EXPANDED) & TVIS_EXPANDED));
+    wait_for_focus(edit);
+    key(VK_TAB, false);
+    wait_for_focus(combo);
+    key(VK_TAB, false);
+    wait_for_focus(tree);
+    message(tree, TVM_EXPAND, TVE_EXPAND, parent);
+    REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)parent, TVIS_EXPANDED) & TVIS_EXPANDED);
+    REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == item);
+
+    select_view(0);
+    REQUIRE(IsWindowVisible(list) && IsWindowVisible(header) && !IsWindowVisible(tree));
+    REQUIRE(message(list, LVM_GETCOLUMNWIDTH, 1, 0) > 0);
+    wait_for_focus(list);
+    selected(0);
+    copy_and_expect(paths[1]);
+
+    // Replacing a query in Tree clears the old selection and native hierarchy.
+    select_view(3);
+    click(edit);
+    key('A', true);
+    type_text(L"win-native-missing");
+    results(0);
+    REQUIRE(message(tree, TVM_GETCOUNT, 0, 0) == 0 &&
+            message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == 0);
+    select_view(0);
+    wait_for_focus(edit);
+    key('A', true);
+    type_text(L"win-native");
+    results(3);
+}
+
+static LRESULT wait_tree_caret(HWND tree, LRESULT previous) {
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    do {
+        LRESULT caret = message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0);
+        if (caret && caret != previous) return caret;
+    } while (retry(deadline));
+    fail("expected another visible tree result");
+    return 0;
+}
+
+static LRESULT require_expanded_child(HWND tree, LRESULT item) {
+    REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)item, TVIS_EXPANDED) & TVIS_EXPANDED);
+    LRESULT child = message(tree, TVM_GETNEXTITEM, TVGN_CHILD, item);
+    REQUIRE(child);
+    return child;
+}
+
+static void require_fresh_branches_open(HWND tree) {
+    LRESULT item = message(tree, TVM_GETNEXTITEM, TVGN_ROOT, 0);
+    REQUIRE(item);
+    for (;;) {
+        LRESULT child = require_expanded_child(tree, item);
+        LRESULT sibling = message(tree, TVM_GETNEXTITEM, TVGN_NEXT, child);
+        if (sibling) {
+            REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)child, TVIS_EXPANDED) & TVIS_EXPANDED);
+            REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)sibling, TVIS_EXPANDED) & TVIS_EXPANDED);
+            return;
+        }
+        item = child;
+    }
+}
+
+static LRESULT require_open_matching_folder(HWND tree) {
+    LRESULT item = message(tree, TVM_GETNEXTITEM, TVGN_ROOT, 0);
+    REQUIRE(item);
+    for (;;) {
+        LRESULT child = require_expanded_child(tree, item);
+        REQUIRE(!message(tree, TVM_GETNEXTITEM, TVGN_NEXT, child));
+        if (!message(tree, TVM_GETNEXTITEM, TVGN_CHILD, child)) return item;
+        item = child;
+    }
+}
+
+static void test_tree_disclosure(void) {
+    stage = "opening fresh branches and preserving a selected child under a matching folder";
+    for (unsigned i = 0; i < ARRAYSIZE(tree_folders); ++i) {
+        int n = swprintf(tree_folders[i], MAX_PATH, L"%ls\\Tree Branch %lc", root, (WCHAR)(L'A' + i));
+        REQUIRE(n > 0 && n < MAX_PATH && CreateDirectoryW(tree_folders[i], NULL));
+        n = swprintf(tree_files[i], MAX_PATH, L"%ls\\view-probe-leaf-%lc.txt",
+                     tree_folders[i], (WCHAR)(L'a' + i));
+        REQUIRE(n > 0 && n < MAX_PATH);
+        create_file(tree_files[i]);
+    }
+
+    HWND tree = control(window, 107, WC_TREEVIEWW);
+    click(edit);
+    key('A', true);
+    type_text(L"view-probe-leaf");
+    expect_text(edit, L"view-probe-leaf");
+    results(2);
+    select_view(3);
+    wait_for_focus(edit);
+    REQUIRE(!message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0));
+    stage = "checking default expansion of fresh tree branches";
+    require_fresh_branches_open(tree);
+    stage = "moving to the first result under a fresh tree branch";
+    key(VK_DOWN, false);
+    LRESULT first = wait_tree_caret(tree, 0);
+    stage = "moving to the second result under a fresh tree branch";
+    key(VK_DOWN, false);
+    LRESULT second = wait_tree_caret(tree, first);
+    LRESULT first_parent = message(tree, TVM_GETNEXTITEM, TVGN_PARENT, first);
+    LRESULT second_parent = message(tree, TVM_GETNEXTITEM, TVGN_PARENT, second);
+    REQUIRE(first_parent && second_parent && first_parent != second_parent);
+    REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)first_parent, TVIS_EXPANDED) & TVIS_EXPANDED);
+    REQUIRE(message(tree, TVM_GETITEMSTATE, (WPARAM)second_parent, TVIS_EXPANDED) & TVIS_EXPANDED);
+
+    stage = "replacing the tree query with matching folder and child";
+    static const WCHAR matching_query[] = L"regex:^(Tree Branch A|view-probe-leaf-a\\.txt)$";
+    wait_for_focus(edit);
+    key('A', true);
+    type_text(matching_query);
+    // Both queries return two rows. Wait for the new text and confirm the
+    // old caret and fork are gone before interpreting the new tree.
+    expect_text(edit, matching_query);
+    results(2);
+    REQUIRE(!message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0));
+    LRESULT expected_folder = require_open_matching_folder(tree);
+    stage = "moving to the matching tree folder";
+    key(VK_DOWN, false);
+    LRESULT folder = wait_tree_caret(tree, 0);
+    REQUIRE(folder == expected_folder);
+    wait_for_focus(edit);
+    stage = "moving to the selected child of the matching tree folder";
+    key(VK_DOWN, false);
+    LRESULT child = wait_tree_caret(tree, folder);
+    REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_PARENT, child) == folder);
+    REQUIRE(message(tree, TVM_EXPAND, TVE_COLLAPSE, folder));
+    REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == folder);
+
+    key(VK_TAB, false);
+    wait_for_focus(combo);
+    key(VK_TAB, false);
+    wait_for_focus(tree);
+    DWORD previous_clipboard = GetClipboardSequenceNumber();
+    key('C', true);
+    Sleep(200); // Give the accelerator and any clipboard update time to run.
+    REQUIRE(GetClipboardSequenceNumber() == previous_clipboard);
+
+    select_view(0);
+    wait_for_focus(list);
+    copy_and_expect(tree_files[0]);
+    select_view(3);
+    wait_for_focus(tree);
+    REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == folder);
+    REQUIRE(!(message(tree, TVM_GETITEMSTATE, (WPARAM)folder, TVIS_EXPANDED) & TVIS_EXPANDED));
+    REQUIRE(message(tree, TVM_EXPAND, TVE_EXPAND, folder));
+    REQUIRE(message(tree, TVM_GETNEXTITEM, TVGN_CARET, 0) == child);
+    copy_and_expect(tree_files[0]);
+
+    for (unsigned i = 0; i < ARRAYSIZE(tree_folders); ++i) {
+        REQUIRE(DeleteFileW(tree_files[i]) && RemoveDirectoryW(tree_folders[i]));
+        tree_files[i][0] = tree_folders[i][0] = 0;
+    }
+    select_view(0);
+    click(edit);
+    key('A', true);
+    type_text(L"win-native");
+    results(3);
+}
+
 // Each copy of the fixture app appends one byte. Concurrent activations must be
 // visible independently, including ones which start after a shortcut returns.
 static DWORD launches(void) {
@@ -547,6 +790,10 @@ static void filter_and_launch(void) {
     type_text(L"win-native-missing");
     expect_text(edit, L"win-native-missing");
     results(0);
+    key('A', true);
+    key(VK_BACK, false);
+    expect_text(edit, L"");
+    results(5);
 }
 
 static HWND open_settings(void) {
@@ -619,12 +866,21 @@ static IconSample expect_icon(COLORREF fixture_color, bool embedded) {
 }
 
 static void search_fixture(const WCHAR *query, int count) {
-    click(edit);
+    key('F', true);
+    wait_for_focus(edit);
     key('A', true);
     type_text(query);
     expect_text(edit, query);
     results(count);
     selected(-1);
+}
+
+static void uncheck_display_preference(HWND checkbox) {
+    REQUIRE(message(checkbox, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    if (use_msaa) click(checkbox);
+    else message(checkbox, BM_CLICK, 0, 0);
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    while (message(checkbox, BM_GETCHECK, 0, 0) != BST_UNCHECKED) REQUIRE(retry(deadline));
 }
 
 static void panels(void) {
@@ -633,6 +889,12 @@ static void panels(void) {
     HWND check = control(settings, 6104, L"Button");
     expect_text(check, L"Show EXE icons");
     expect_text(control(settings, 6105, L"Button"), L"Show AppImage icons");
+    HWND highlight = control(settings, 6112, L"Button");
+    HWND monospace = control(settings, 6113, L"Button");
+    expect_text(highlight, L"Highlight matching text");
+    expect_text(monospace, L"Right-align Size and Date in a monospaced font");
+    uncheck_display_preference(highlight);
+    uncheck_display_preference(monospace);
     bool checked = message(check, BM_GETCHECK, 0, 0) == BST_CHECKED;
     close_panel(settings);
     expect_icon(RGB(0, 255, 0), checked);
@@ -677,6 +939,129 @@ static void bind_window(void) {
     header = (HWND)message(list, LVM_GETHEADER, 0, 0);
     REQUIRE(header && message(header, HDM_GETITEMCOUNT, 0, 0) == 4);
     activate_main();
+}
+
+static const WCHAR search_pref_key[] = L"Software\\Drill\\Search";
+static const WCHAR page_enabled_name[] = L"LimitResultsPerPage";
+static const WCHAR page_size_name[] = L"ResultsPerPage";
+
+static void clear_paging_preferences(void) {
+    const WCHAR *const names[] = {page_enabled_name, page_size_name};
+    for (size_t i = 0; i < ARRAYSIZE(names); ++i) {
+        preserve_value(search_pref_key, names[i]);
+        LSTATUS result = RegDeleteKeyValueW(HKEY_CURRENT_USER, search_pref_key, names[i]);
+        REQUIRE(result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND);
+    }
+}
+
+static HWND open_search_settings(void) {
+    activate_main();
+    // Accessibility clients invoke this same native menu command by ID.
+    message(window, WM_COMMAND, FIRST_DRILL_COMMAND + MENU_SEARCH_SETTINGS, 0);
+    HWND panel = find_window(L"#32770", L"Search");
+    REQUIRE(GetWindow(panel, GW_OWNER) == window);
+    return panel;
+}
+
+static void focus_paging_control(HWND panel, HWND target) {
+    // Let the dialog manager select the control, as it does during Tab
+    // navigation, before testing actual keyboard input.
+    message(panel, WM_NEXTDLGCTL, (WPARAM)target, TRUE);
+    wait_for_focus(target);
+}
+
+static void enter_page_size(HWND panel, const WCHAR *input, const WCHAR *displayed) {
+    HWND field = control(panel, 6122, L"Edit");
+    if (use_msaa) {
+        focus_paging_control(panel, field);
+        message(field, EM_SETSEL, 0, (LPARAM)-1);
+        type_text(input);
+        expect_text(field, input);
+        key(VK_TAB, false);
+        wait_for_focus(control(panel, IDCANCEL, L"Button"));
+    } else {
+        // Drive the edit and the same dialog command dispatched by Return.
+        REQUIRE(message(field, WM_SETTEXT, 0, (LPARAM)input));
+        expect_text(field, input);
+        message(panel, WM_COMMAND, IDOK, 0);
+    }
+    expect_text(field, displayed);
+}
+
+static void close_paging_panel(HWND panel) {
+    if (use_msaa) {
+        focus_paging_control(panel, control(panel, IDCANCEL, L"Button"));
+        key(VK_SPACE, false);
+    } else {
+        message(panel, WM_COMMAND, IDCANCEL, 0);
+    }
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    while (IsWindow(panel)) REQUIRE(retry(deadline));
+    REQUIRE(IsWindowVisible(window));
+}
+
+static HWND paused_at(int count) {
+    HWND resume = control(window, 106, L"Button");
+    ULONGLONG deadline = GetTickCount64() + 5000;
+    do {
+        if (IsWindowVisible(resume) && message(list, LVM_GETITEMCOUNT, 0, 0) == count) return resume;
+    } while (retry(deadline));
+    fail("search did not pause at the configured page size");
+    return NULL;
+}
+
+static void paging_settings(const WCHAR *executable) {
+    HWND panel = open_search_settings();
+    HWND enabled = control(panel, 6120, L"Button");
+    REQUIRE(message(enabled, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    expect_text(control(panel, 6122, L"Edit"), L"10000");
+    enter_page_size(panel, L"4294967295", L"4294967295");
+    enter_page_size(panel, L"4294967296", L"4294967295");
+    enter_page_size(panel, L"0", L"4294967295");
+    enter_page_size(panel, L"1.5", L"4294967295");
+    close_paging_panel(panel);
+    DWORD size, bytes = sizeof(size);
+    REQUIRE(RegGetValueW(HKEY_CURRENT_USER, search_pref_key, page_size_name, RRF_RT_REG_DWORD,
+                         NULL, &size, &bytes) == ERROR_SUCCESS && size == MAXDWORD);
+
+    panel = open_search_settings();
+    expect_text(control(panel, 6122, L"Edit"), L"4294967295");
+    enter_page_size(panel, L"2", L"2");
+    close_paging_panel(panel);
+    message(window, WM_CLOSE, 0, 0);
+    wait_for_exit();
+
+    launch(executable, root, false);
+    bind_window();
+    HWND resume = paused_at(2);
+    if (use_msaa) click(resume);
+    else message(resume, BM_CLICK, 0, 0);
+    paused_at(4);
+    panel = open_search_settings();
+    enabled = control(panel, 6120, L"Button");
+    REQUIRE(message(enabled, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    if (use_msaa) {
+        focus_paging_control(panel, enabled);
+        key(VK_SPACE, false);
+    } else {
+        message(enabled, BM_CLICK, 0, 0);
+    }
+    results(5);
+    REQUIRE(!IsWindowVisible(resume) && !IsWindowEnabled(control(panel, 6122, L"Edit")));
+    close_paging_panel(panel);
+    message(window, WM_CLOSE, 0, 0);
+    wait_for_exit();
+
+    launch(executable, root, false);
+    bind_window();
+    results(5);
+    panel = open_search_settings();
+    enabled = control(panel, 6120, L"Button");
+    REQUIRE(message(enabled, BM_GETCHECK, 0, 0) == BST_UNCHECKED);
+    HWND field = control(panel, 6122, L"Edit");
+    REQUIRE(!IsWindowEnabled(field));
+    expect_text(field, L"2");
+    close_paging_panel(panel);
 }
 
 static void check_first_bundle(const WCHAR *directory, const WCHAR *name, COLORREF color) {
@@ -754,6 +1139,10 @@ static void check_geometry(const WCHAR *executable) {
 
     launch(executable, root, false);
     window = find_window(L"DrillSearchWindow", L"Drill");
+    HWND settings = open_settings();
+    REQUIRE(message(control(settings, 6112, L"Button"), BM_GETCHECK, 0, 0) == BST_UNCHECKED);
+    REQUIRE(message(control(settings, 6113, L"Button"), BM_GETCHECK, 0, 0) == BST_UNCHECKED);
+    close_panel(settings);
     wait_for_bounds(&normal);
     message(window, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
     wait_for_maximized();
@@ -785,25 +1174,43 @@ int wmain(int argc, WCHAR **argv) {
     atexit(clean_up);
     preserve_value(L"Software\\Drill\\Interface", L"WindowPlacement");
     preserve_value(L"Software\\Drill\\Interface", L"ShowExeIcons");
+    preserve_value(L"Software\\Drill\\Interface", L"HighlightMatchingText");
+    preserve_value(L"Software\\Drill\\Interface", L"MonospacedMetadataColumns");
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Drill\\Interface", L"HighlightMatchingText");
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Drill\\Interface", L"MonospacedMetadataColumns");
+    clear_paging_preferences();
     fixture();
     launch(argv[1], root, false);
     bind_window();
     REQUIRE(message(combo, CB_GETCOUNT, 0, 0) == 2 && message(combo, CB_GETCURSEL, 0, 0) == 0);
-    expect_text(status, L"Type to search");
-    REQUIRE(!IsWindowEnabled(control(window, 105, L"Button")));
+    expect_text(edit, L"");
+    results(4);
     REQUIRE(!IsWindowVisible(control(window, 106, L"Button")));
     stage = "typing and sorting";
     search_and_sort();
+    test_result_views();
+    test_tree_disclosure();
     filter_and_launch();
+    if (use_msaa) {
+        stage = "keeping installed Notepad outside explicit-root Files search";
+        search_fixture(L"notepad.exe", 0);
+        stage = "keeping installed Notepad outside explicit-root Apps search";
+        choose_mode(1);
+        search_fixture(L"NOTEPAD.EXE", 0);
+        choose_mode(0);
+        results(0);
+    }
     stage = "settings and icon rendering";
     panels();
+    stage = "paging settings and Continue";
+    paging_settings(argv[1]);
     stage = "restoring window geometry";
     check_geometry(argv[1]);
     REQUIRE(launches() == 2);
     stage = "displaying macOS bundle icons";
     bundle_icons(argv[1]);
     if (use_msaa) CoUninitialize();
-    fputs("Native Windows search, selection, clipboard, sorting, launch shortcuts, panels, geometry and bundle icons passed.\n",
+    fputs("Native Windows search, selection, clipboard, sorting, result views, launch shortcuts, panels, paging, geometry and bundle icons passed.\n",
           use_msaa ? stdout : stderr);
     return 0;
 }

@@ -40,6 +40,10 @@ DrillGtkIcons *drill_gtk_icon_cache_new(GtkWidget *redraw) {
     return cache;
 }
 
+void drill_gtk_icon_cache_set_view(DrillGtkIcons *cache, GtkWidget *view) {
+    g_weak_ref_set(&cache->redraw, view);
+}
+
 void drill_gtk_icon_cache_clear(DrillGtkIcons *cache) {
     cache->generation++;
     g_hash_table_remove_all(cache->by_id);

@@ -7,7 +7,7 @@ private struct IconFailure: Error { let message: String }
 // AppKit chooses which cached cells to reuse. Supply the original name cell on
 // the next request to exercise its same-path update deterministically.
 @MainActor
-private final class ReusingIconTable: NSTableView {
+private final class ReusingIconTable: NativeResultsTable {
     var nameCell: NSView?
 
     override func makeView(withIdentifier identifier: NSUserInterfaceItemIdentifier, owner: Any?) -> NSView? {
@@ -78,15 +78,15 @@ func exerciseResultIcons() throws {
     // Coalesce the old query's removal and the next query's first result into
     // one table update, preserving the file's exact path while its kind changes.
     let model = SearchModel()
-    let coordinator = ResultsTable.Coordinator(model)
-    let table = ReusingIconTable(frame: NSRect(x: 0, y: 0, width: 240, height: 48))
-    let nameColumn = NSTableColumn(identifier: .init(ResultColumn.name.rawValue))
-    table.addTableColumn(nameColumn)
-    table.rowHeight = 36
-    table.dataSource = coordinator
-    table.delegate = coordinator
-    let tableWindow = NSWindow(contentRect: table.frame, styleMask: .borderless, backing: .buffered, defer: false)
-    tableWindow.contentView = table
+    let table = ReusingIconTable(frame: .zero)
+    let surface = ResultsTable(model: model, input: ResultInput(model: model) { _ in },
+                               defaults: preferences, list: true, table: table)
+    let layout = ResultPresentation(appearance: ResultAppearance(highlightsNames: false,
+                                                                 monospacedMetadata: true,
+                                                                 showAppExtensions: false), highlight: nil)
+    let tableWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 48),
+                               styleMask: .borderless, backing: .buffered, defer: false)
+    tableWindow.contentView = surface.scroll
     let manager = FileManager.default
     let item = manager.temporaryDirectory.appendingPathComponent("DrillIcon-\(UUID()).exe")
     try Data().write(to: item)
@@ -97,7 +97,7 @@ func exerciseResultIcons() throws {
     }
 
     model.append([samePathRow(directory: false)])
-    coordinator.update(table)
+    surface.update(layout)
     guard let cell = table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTableCellView,
           let icon = cell.subviews.first(where: { !($0 is NSTextField) }) else {
         throw IconFailure(message: "Missing hosted icon in the result name cell")
@@ -110,7 +110,7 @@ func exerciseResultIcons() throws {
     try manager.createDirectory(at: item, withIntermediateDirectories: false)
     model.query = " "
     model.append([samePathRow(directory: true)])
-    coordinator.update(table)
+    surface.update(layout)
     guard table.view(atColumn: 0, row: 0, makeIfNecessary: true) === cell else {
         throw IconFailure(message: "Expected to reuse the existing result name cell")
     }
@@ -126,6 +126,17 @@ func exerciseResultIcons() throws {
         let expected = try nativeReference(NSWorkspace.shared.icon(forFile: path))
         try wait(rowWindow(path, directory: directory), "Missing native artwork for \(path)") { $0 == expected }
     }
+
+    // The nonexistent mixed-case library should show a type icon without inspecting its path.
+    let library = manager.temporaryDirectory.appendingPathComponent("DrillIcon-\(UUID()).PhOtOsLiBrArY")
+    let libraryInspections = OSAllocatedUnfairLock(initialState: 0)
+    let libraryWindow = rowWindow(library.path, directory: true, inspect: { _ in
+        libraryInspections.withLock { $0 += 1 }
+        return .dataless(inICloud: true)
+    })
+    let photosArt = try nativeReference(NSWorkspace.shared.icon(for: UTType("com.apple.photos.library") ?? .package))
+    try wait(libraryWindow, "Expected native Photos library type artwork") { $0 == photosArt }
+    try require(libraryInspections.withLock { $0 } == 0, "A Photos library icon must never inspect its path")
 
     // A three-second, 2:1 H.264 fixture with orange and cyan halves.
     let mp4 = URL(fileURLWithPath: "native/macos/tests/fixtures/drill-thumbnail.MP4")

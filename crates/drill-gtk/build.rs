@@ -140,13 +140,16 @@ fn main() {
             "window_table.c",
             "window_actions.c",
             "window_panels.c",
+            "window_search_settings.c",
             "window_icons.c",
         ]);
         println!("cargo:rerun-if-changed=../drill-desktop/include/DrillDesktop.h");
+        println!("cargo:rerun-if-changed=../drill-query/ffi/DrillHighlight.h");
         for header in [
             "window_table.h",
             "window_actions.h",
             "window_panels.h",
+            "window_search_settings.h",
             "window_icons.h",
         ] {
             println!("cargo:rerun-if-changed=src/{header}");

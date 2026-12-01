@@ -1,9 +1,9 @@
 (function () {
   const repo = "yatima1460/Drill";
-  const aurLink = document.getElementById("aur-download");
-  const actionsRoot = document.getElementById("release-actions");
+  const downloadTable = document.getElementById("download-table");
+  const fallback = document.getElementById("release-fallback");
   const releaseDateNode = document.getElementById("release-date");
-  if (!actionsRoot) return;
+  if (!downloadTable) return;
 
   const detectCurrentOs = () => {
     const platform = String(navigator.platform || "").toLowerCase();
@@ -16,22 +16,26 @@
   };
   const currentOs = detectCurrentOs();
 
-  // The release workflow publishes these installers. Other assets stay on the release page.
-  const packages = new Map([
-    ["Drill-windows-x86_64.zip", ["windows", "Windows x64", "windows-logo.svg"]],
-    ["Drill-macos-arm64.dmg", ["macos", "macOS · Apple silicon", "apple-logo.svg"]],
-    ["Drill-macos-x86_64.dmg", ["macos", "macOS · Intel", "apple-logo.svg"]],
-    ["Drill-linux-amd64.deb", ["linux", ".deb", "debian-logo.svg"]],
-    ["Drill-linux-x86_64.AppImage", ["linux", ".appimage x64", "appimage-logo.svg"]],
-    ["Drill-linux-x86_64.pkg.tar.zst", ["linux", ".pkg", "arch-linux-logo.svg"]],
-  ]);
+  // Other assets stay on the release page. List each supported installer by its exact filename.
+  const packages = [
+    ["Drill-macos-x86_64.dmg", "macos-x86-64", "DMG", "macOS Intel DMG"],
+    ["Drill-macos-arm64.dmg", "macos-arm64", "DMG", "macOS Apple silicon DMG"],
+    ["Drill-windows-x86_64.zip", "windows-x86-64", "ZIP", "Windows x86-64 ZIP"],
+    ["Drill-linux-amd64.deb", "linux-x86-64", ".deb", "Linux x86-64 .deb", "debian-logo.svg"],
+    ["Drill-linux-x86_64.AppImage", "linux-x86-64", "AppImage", "Linux x86-64 AppImage", "appimage-logo.svg"],
+    ["Drill-linux-x86_64.pkg.tar.zst", "linux-x86-64", ".pkg", "Linux x86-64 .pkg", "arch-linux-logo.svg"],
+    ["Drill-linux-arm64.deb", "linux-arm64", ".deb", "Linux ARM64 .deb", "debian-logo.svg"],
+    ["Drill-linux-aarch64.AppImage", "linux-arm64", "AppImage", "Linux ARM64 AppImage", "appimage-logo.svg"],
+    ["Drill-linux-aarch64.pkg.tar.zst", "linux-arm64", ".pkg", "Linux ARM64 .pkg", "arch-linux-logo.svg"],
+  ];
 
-  function createButton(label, href, icon, osType) {
+  function createButton(label, href, description, icon) {
     const link = document.createElement("a");
     link.className = "btn btn-primary";
     link.href = href;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
+    link.setAttribute("aria-label", "Download " + description + " (opens in a new tab)");
     if (icon) {
       link.classList.add("btn-with-icon");
       const image = document.createElement("img");
@@ -41,7 +45,6 @@
       link.append(image);
     }
     link.append(document.createTextNode(label));
-    if (currentOs && currentOs === osType) link.classList.add("btn-current-os");
     return link;
   }
 
@@ -64,19 +67,6 @@
     return years === 1 ? "1 year ago" : years + " years ago";
   };
 
-  const createOsSection = (title) => {
-    const section = document.createElement("section");
-    section.className = "download-group";
-    const heading = document.createElement("h2");
-    heading.className = "download-group-title";
-    heading.textContent = title;
-    const actions = document.createElement("div");
-    actions.className = "download-group-actions";
-    section.appendChild(heading);
-    section.appendChild(actions);
-    return { section, actions };
-  };
-
   function renderRelease(release) {
     const date = new Date(release.published_at || release.created_at || "");
     const title = release.name || release.tag_name;
@@ -93,41 +83,31 @@
         " (" + formatRelativeAge(date, new Date()) + ")");
     }
 
-    const sections = {
-      windows: createOsSection("Windows"),
-      linux: createOsSection("Linux"),
-      macos: createOsSection("macOS 13 or later"),
-    };
-    const assets = Array.isArray(release.assets) ? release.assets : [];
-    let downloads = 0;
     const tag = release.tag_name;
-    if (typeof tag !== "string" || !tag || tag === "." || tag === "..") return;
-    for (const asset of assets) {
-      if (!asset || typeof asset.name !== "string") continue;
-      const info = packages.get(asset.name);
-      if (!info) continue;
-      const [os, label, icon] = info;
+    if (typeof tag !== "string" || !tag || tag === "." || tag === ".." || !Array.isArray(release.assets)) return;
+
+    const available = new Set(release.assets.map(asset => asset?.name));
+    const downloads = packages.filter(([name]) => available.has(name));
+    if (!downloads.length) return;
+
+    for (const [name, cellId, label, description, icon] of downloads) {
+      const cell = document.getElementById(cellId);
+      if (!cell.childElementCount) cell.textContent = "";
       const href = "https://github.com/" + repo + "/releases/download/" +
-        encodeURIComponent(tag) + "/" + encodeURIComponent(asset.name);
-      sections[os].actions.append(createButton(label, href, icon, os));
-      downloads++;
+        encodeURIComponent(tag) + "/" + encodeURIComponent(name);
+      cell.append(createButton(label, href, description, icon));
     }
-    if (!downloads) return;
-    if (currentOs === "linux") aurLink.classList.add("btn-current-os");
-    sections.linux.actions.append(aurLink);
-    const order = ["windows", "linux", "macos"];
-    if (order.includes(currentOs)) {
-      order.splice(order.indexOf(currentOs), 1);
-      order.unshift(currentOs);
+
+    const currentRow = downloadTable.querySelector('[data-os="' + currentOs + '"]');
+    if (currentRow) {
+      const hint = document.createElement("small");
+      hint.className = "download-note download-current-os";
+      hint.textContent = "Your OS";
+      currentRow.querySelector('th[scope="row"]').append(hint);
+      currentRow.classList.add("download-current-row");
     }
-    const groups = [];
-    for (const os of order) {
-      const group = sections[os];
-      if (!group.actions.childElementCount) continue;
-      if (currentOs && os !== currentOs) group.section.classList.add("download-group-secondary");
-      groups.push(group.section);
-    }
-    actionsRoot.replaceChildren(...groups);
+    downloadTable.hidden = false;
+    fallback.hidden = true;
   }
 
   fetch("https://api.github.com/repos/" + repo + "/releases/latest", { credentials: "omit" })

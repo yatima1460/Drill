@@ -173,6 +173,7 @@ fn main() {
     for (enabled, unit) in [
         (desktop, "native"),
         (desktop, "accessibility_guids"),
+        (desktop, "window_text"),
         (clipboard, "clipboard"),
         (menu, "menu"),
         (shell_icons, "file_icon"),
@@ -217,6 +218,7 @@ fn main() {
     if desktop {
         for file in [
             "../drill-desktop/include/DrillDesktop.h",
+            "../drill-query/ffi/DrillHighlight.h",
             "src/window_actions.h",
             "src/window_actions.c",
             "src/window_shell.c",
@@ -224,15 +226,19 @@ fn main() {
             "src/window_icons.c",
             "src/window_icon_path.h",
             "src/window_panels.c",
+            "src/window_search_settings.c",
             "src/window.c",
             "src/window_table.c",
+            "src/window_tree.c",
+            "src/window_text.h",
+            "src/window_dwrite.h",
             "src/window_placement.c",
             "src/window_accessibility.c",
         ] {
             println!("cargo:rerun-if-changed={file}");
         }
         for library in [
-            "shell32", "ole32", "oleaut32", "uuid", "advapi32", "dwmapi", "uxtheme",
+            "shell32", "ole32", "oleaut32", "uuid", "advapi32", "dwmapi", "uxtheme", "dwrite",
         ] {
             println!("cargo:rustc-link-lib={library}");
         }

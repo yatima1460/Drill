@@ -3,11 +3,18 @@
 
 mod fuzzy;
 mod glob;
+mod highlight;
 mod normalization;
 use normalization::normalized;
+use std::sync::OnceLock;
+
+struct PlainTokens {
+    literals: Vec<String>,
+    distinct: OnceLock<Vec<usize>>,
+}
 
 enum Tokens {
-    Plain(Vec<String>),
+    Plain(PlainTokens),
     Fuzzy(Vec<fuzzy::FuzzyToken>),
 }
 
@@ -62,7 +69,10 @@ impl SearchQuery {
         let tokens = if fuzzy.is_some() {
             Tokens::Fuzzy(fuzzy::parse_tokens(&filename))
         } else {
-            Tokens::Plain(filename.split_whitespace().map(str::to_owned).collect())
+            Tokens::Plain(PlainTokens {
+                literals: filename.split_whitespace().map(str::to_owned).collect(),
+                distinct: OnceLock::new(),
+            })
         };
         Self(Matcher::Text {
             filename,
@@ -174,7 +184,10 @@ impl SearchQuery {
             return Some(MatchKind::Exact);
         }
         let matched = match tokens {
-            Tokens::Plain(tokens) => tokens.iter().all(|token| norm_name.contains(token)),
+            Tokens::Plain(tokens) => tokens
+                .literals
+                .iter()
+                .all(|token| norm_name.contains(token)),
             Tokens::Fuzzy(tokens) => fuzzy::matches_tokens(input, &norm_name, tokens),
         };
         if !matched {
