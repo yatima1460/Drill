@@ -87,7 +87,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
@@ -173,7 +173,7 @@ jobs:
       package-id: ${{ steps.package.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.100.0
           targets: x86_64-pc-windows-gnu
@@ -335,7 +335,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.100.0
           components: clippy
@@ -383,7 +383,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.100.0
           components: clippy, rustfmt
@@ -481,6 +481,9 @@ jobs:
       ${{ !cancelled() && needs.sign-macos.result == 'success' && needs.sign-macos.outputs.signed-id != '' &&
           (github.run_attempt == 1 || github.triggering_actor == 'yatima1460') }}
     runs-on: ubuntu-24.04
+    outputs:
+      published-tag: ${{ steps.publish.outputs.published-tag }}
+      published-dmg-sha256: ${{ steps.publish.outputs.published-dmg-sha256 }}
     concurrency:
       group: production-app-release
       cancel-in-progress: false
@@ -512,6 +515,7 @@ jobs:
           name: drill-windows
           path: dist/windows
       - name: Publish downloads
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -551,7 +555,37 @@ jobs:
               exit 1
             fi
           done
-          gh release create "rust-release-${RUN_ID}-${RUN_ATTEMPT}" "${linux_packages[@]}" "dist/macos/$DMG_NAME" dist/windows/*.zip --target "$COMMIT_SHA" --title "Rust release ${RUN_NUMBER}" --generate-notes --latest
+          tag="rust-release-${RUN_ID}-${RUN_ATTEMPT}"
+          gh release create "$tag" "${linux_packages[@]}" "dist/macos/$DMG_NAME" dist/windows/*.zip \
+            --target "$COMMIT_SHA" --title "Rust release ${RUN_NUMBER}" --latest --generate-notes
+          echo "published-tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "published-dmg-sha256=$EXPECTED_SHA256" >> "$GITHUB_OUTPUT"
+  release-homebrew:
+    name: Update the Homebrew cask
+    needs: release
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success' &&
+          needs.release.outputs.published-tag != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: production-app-release
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the published DMG and update the cask on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED_TAG: ${{ needs.release.outputs.published-tag }}
+          SIGNED_SHA256: ${{ needs.release.outputs.published-dmg-sha256 }}
+        run: |
+          python3 .github/ci/update-homebrew-cask.py \
+            --tag "$PUBLISHED_TAG" --commit "$GITHUB_SHA" --signed-sha256 "$SIGNED_SHA256"
   release-website:
     name: Refresh the release website
     needs: release
