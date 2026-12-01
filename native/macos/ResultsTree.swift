@@ -287,14 +287,17 @@ final class ResultsTree: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         }
     }
 
-    func moveSelection(by offset: Int) {
-        let row = max(-1, min(outline.numberOfRows - 1, outline.selectedRow + offset))
-        if row >= 0 {
-            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-            outline.scrollRowToVisible(row)
-        } else {
-            outline.deselectAll(nil)
+    func moveSearchFieldSelection(by offset: Int) {
+        var row = outline.selectedRow + offset
+        while row >= 0, row < outline.numberOfRows {
+            if (outline.item(atRow: row) as? ResultTreeNode)?.result != nil {
+                outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                outline.scrollRowToVisible(row)
+                return
+            }
+            row += offset
         }
+        if offset < 0, model.treeActionableSelection != nil { outline.deselectAll(nil) }
     }
 
     private func children(of item: Any?) -> [ResultTreeNode] {

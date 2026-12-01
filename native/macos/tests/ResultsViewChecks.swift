@@ -213,6 +213,19 @@ func exerciseResultViews() throws {
     try require(model.selection == app.path && model.canOpenSelection,
                 "Down arrow should pick the disclosed file for actions")
 
+    guard window.makeFirstResponder(window.initialFirstResponder),
+          (window.firstResponder as? NSTextView)?.isFieldEditor == true else {
+        throw WindowFailure("Could not focus the search field in Tree")
+    }
+    try driver.key(up, code: 126)
+    try require(resumedTree.selectedRow == -1 && model.selection == nil,
+                "Up from the first file in the search field should clear selection")
+    try driver.key(down, code: 125)
+    try require(resumedTree.selectedRow == 1 && model.selection == app.path && model.canOpenSelection,
+                "Down from the search field should skip the synthetic ancestor and select the file")
+    try driver.key("\r", code: 36)
+    try require(opened == [app.url, app.url], "Return from the search field should open the selected file")
+
     // One supplementary character before a normalized literal occupies two UTF-16 units.
     let sampleText = ResultNameHighlight(query: "regex:café", apps: false)
         .text(for: "🌻café", displayedName: "🌻café", font: .systemFont(ofSize: 13))

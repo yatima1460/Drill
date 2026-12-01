@@ -92,7 +92,7 @@ final class ResultsHost: NSView {
 
     private func moveSelection(by offset: Int) {
         if let tree = activeSurface as? ResultsTree {
-            tree.moveSelection(by: offset)
+            tree.moveSearchFieldSelection(by: offset)
         } else {
             model.moveSelection(by: offset)
         }
