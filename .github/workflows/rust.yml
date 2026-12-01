@@ -308,6 +308,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/publish-pages
         id: deployment
+        with:
+          release-fingerprint: ${{ needs.pages.outputs.release_fingerprint }}
         env:
           FORCE_VALIDATE: ${{ needs.platforms.outputs.pages-force-validate }}
   # Native jobs wait for the same Linux jobs and allow checks skipped by path routing.
@@ -317,7 +319,6 @@ jobs:
       - jscpd
       - linux
       - windows-cross
-      - merged-main
       - mutations
       - proofs
       - shellcheck
@@ -419,44 +420,18 @@ jobs:
           name: drill-macos-preview
           path: dist/Drill-macos-*.dmg
           if-no-files-found: error
-  merged-main:
-    needs: platforms
-    if: >-
-      needs.platforms.outputs.release == 'true' &&
-      github.repository == 'yatima1460/Drill' &&
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      !github.event.forced && !github.event.created && !github.event.deleted &&
-      github.event.after == github.sha
-    runs-on: ubuntu-24.04
-    permissions:
-      pull-requests: read
-      contents: read
-    outputs:
-      eligible: ${{ steps.merge.outputs.eligible }}
-    steps:
-      - name: Match the pushed commit to a merged PR
-        id: merge
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          for delay in 0 5 15 30; do
-            sleep "$delay"
-            matched=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
-              jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" \
-                'any(.[][]; .merged_at != null and .base.repo.full_name == $repo and
-                      .base.ref == "main" and .merge_commit_sha == $sha)')
-            if [[ "$matched" == true ]]; then break; fi
-          done
-          echo "Merged main PR for $GITHUB_SHA: $matched"
-          echo "eligible=$matched" >> "$GITHUB_OUTPUT"
   sign-macos:
-    needs: [merged-main, jscpd, linux, windows-cross, windows-ui, macos]
+    needs: [platforms, jscpd, linux, windows-cross, windows-ui, windows-search, macos]
     if: >-
-      ${{ !cancelled() && needs.merged-main.result == 'success' && needs.jscpd.result == 'success' &&
+      ${{ !cancelled() && needs.platforms.result == 'success' && needs.platforms.outputs.release == 'true' &&
+          github.repository == 'yatima1460/Drill' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          !github.event.forced && !github.event.created && !github.event.deleted && github.event.after == github.sha &&
+          needs.jscpd.result == 'success' &&
           needs.linux.result == 'success' && needs.windows-cross.result == 'success' &&
-          needs.windows-ui.result == 'success' && needs.macos.result == 'success' &&
-          needs.merged-main.outputs.eligible == 'true' && needs.macos.outputs.stage-id != '' &&
+          needs.windows-ui.result == 'success' &&
+          (needs.windows-search.result == 'success' || needs.windows-search.result == 'skipped') &&
+          needs.macos.result == 'success' && needs.macos.outputs.stage-id != '' &&
           (github.run_attempt == 1 || github.triggering_actor == 'yatima1460') }}
     environment: prod
     outputs:
@@ -506,6 +481,10 @@ jobs:
       ${{ !cancelled() && needs.sign-macos.result == 'success' && needs.sign-macos.outputs.signed-id != '' &&
           (github.run_attempt == 1 || github.triggering_actor == 'yatima1460') }}
     runs-on: ubuntu-24.04
+    concurrency:
+      group: production-app-release
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
       actions: read
@@ -543,6 +522,17 @@ jobs:
           DMG_NAME: ${{ needs.sign-macos.outputs.dmg-name }}
           EXPECTED_SHA256: ${{ needs.sign-macos.outputs.dmg-sha256 }}
         run: |
+          latest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
+          if [[ "$latest" =~ ^rust-release-[0-9]+-[0-9]+$ ]]; then
+            case $(gh api "repos/$GH_REPO/compare/$COMMIT_SHA...$latest" --jq .status) in
+              ahead|identical)
+                echo "Release $latest already covers $COMMIT_SHA."
+                exit 0
+                ;;
+              behind) ;;
+              *) echo 'Cannot establish the order of production releases.' >&2; exit 1 ;;
+            esac
+          fi
           [[ "$DMG_NAME" =~ ^Drill-macos-(arm64|x86_64)\.dmg$ && "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  %s\n' "$EXPECTED_SHA256" "dist/macos/$DMG_NAME" | sha256sum --check
           linux_packages=(
@@ -560,3 +550,15 @@ jobs:
             fi
           done
           gh release create "rust-release-${RUN_ID}-${RUN_ATTEMPT}" "${linux_packages[@]}" "dist/macos/$DMG_NAME" dist/windows/*.zip --target "$COMMIT_SHA" --title "Rust release ${RUN_NUMBER}" --generate-notes
+  release-website:
+    name: Refresh the release website
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start the Pages build for main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
