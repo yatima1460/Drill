@@ -66,6 +66,17 @@ DrillSearch *drill_search_start_with_options(const char *query, bool apps,
                                              const DrillDiscoveryCache *cache,
                                              bool search_inside_photos_libraries);
 
+/* Optional scheduling hints for an explicit macOS Files root. hints contains
+ * NUL-terminated root-relative paths in original filesystem bytes, most
+ * preferred first. Pass zero bytes for the usual ordering. Buffers above
+ * 64 KiB, entries after the first 64, and malformed entries are ignored. */
+DrillSearch *drill_search_start_with_folder_hints(const char *query, bool apps,
+                                                  const uint8_t *root, size_t root_len,
+                                                  const uint8_t *additional, size_t additional_len,
+                                                  const DrillDiscoveryCache *cache,
+                                                  bool search_inside_photos_libraries,
+                                                  const uint8_t *hints, size_t hints_len);
+
 /* Borrowed until the next mutable call. NULL means no error. */
 const char *drill_search_error(const DrillSearch *search);
 

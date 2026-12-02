@@ -163,6 +163,51 @@ impl Drop for Handle {
 }
 
 #[test]
+fn folder_hints_are_advisory_for_the_explicit_root() {
+    let directory = private_temp_dir();
+    let root = directory.path();
+    let root_bytes = root.as_os_str().as_bytes();
+    for file in ["hinted/needle", "other/needle-prefix", "other/unrelated"] {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, []).unwrap();
+    }
+    let query = CString::new("needle").unwrap();
+    let mut handle = {
+        let hints = b"hinted\0../other-root\0/absolute\0unterminated".to_vec();
+        // SAFETY: the C string and both borrowed buffers outlive this call.
+        Handle(unsafe {
+            drill_search_start_with_folder_hints(
+                query.as_ptr(),
+                false,
+                root_bytes.as_ptr(),
+                root_bytes.len(),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                false,
+                hints.as_ptr(),
+                hints.len(),
+            )
+        })
+    };
+    let mut hits: Vec<_> = handle
+        .drain(8)
+        .into_iter()
+        .map(|hit| (hit.path, hit.rank))
+        .collect();
+    assert_eq!(handle.error(), None);
+    hits.sort();
+    assert_eq!(
+        hits,
+        [
+            (root.join("hinted/needle"), 0),
+            (root.join("other/needle-prefix"), 1)
+        ]
+    );
+}
+
+#[test]
 fn additional_roots_are_copied_and_combined_with_the_original_scan() {
     let dir = private_temp_dir();
     let base = dir.path().join("base");

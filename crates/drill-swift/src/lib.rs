@@ -6,6 +6,8 @@
 mod highlight;
 mod icons;
 
+#[cfg(target_os = "macos")]
+use drill_core::FolderHints;
 use drill_core::{DiscoveryCache, Entry, FileFilter, MatchKind, Search, SearchQuery};
 use std::ffi::{c_char, c_void, CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
@@ -113,6 +115,12 @@ impl Drop for DrillSearch {
     }
 }
 
+struct SearchOptions {
+    search_inside_photos_libraries: bool,
+    #[cfg(target_os = "macos")]
+    folder_hints: Option<FolderHints>,
+}
+
 fn start(
     text: String,
     apps: bool,
@@ -120,8 +128,13 @@ fn start(
     additional: Vec<PathBuf>,
     cancel: Arc<AtomicBool>,
     cache: Option<DiscoveryCache>,
-    search_inside_photos_libraries: bool,
+    options: SearchOptions,
 ) -> Result<Option<Search>, String> {
+    let SearchOptions {
+        search_inside_photos_libraries,
+        #[cfg(target_os = "macos")]
+        folder_hints,
+    } = options;
     if cancel.load(Ordering::Relaxed) {
         return Ok(None);
     }
@@ -142,13 +155,14 @@ fn start(
         Some(root) => {
             let mut roots = vec![root];
             roots.extend(additional);
-            Search::start_filtered_with_photos(
+            Search::start_filtered_with_folder_hints(
                 query,
                 roots,
                 cancel,
                 filter,
                 cache,
                 search_inside_photos_libraries,
+                folder_hints,
             )
         }
         None => Search::start_default_filtered_with_photos(
@@ -266,6 +280,44 @@ pub unsafe extern "C" fn drill_search_start_with_options(
     cache: *const DrillDiscoveryCache,
     search_inside_photos_libraries: bool,
 ) -> *mut DrillSearch {
+    // SAFETY: the inputs have the same contract, with an empty hints buffer.
+    unsafe {
+        drill_search_start_with_folder_hints(
+            query,
+            apps,
+            root,
+            root_len,
+            additional,
+            additional_len,
+            cache,
+            search_inside_photos_libraries,
+            ptr::null(),
+            0,
+        )
+    }
+}
+
+/// Starts a search with optional folder scheduling hints for an explicit macOS Files root.
+///
+/// # Safety
+/// The buffers and cache must meet the requirements of `drill_search_start_with_cache`.
+/// A non-null `hints` with `0 < hints_len <= 65536` must reference that many
+/// readable bytes in a single allocation during this call.
+#[no_mangle]
+pub unsafe extern "C" fn drill_search_start_with_folder_hints(
+    query: *const c_char,
+    apps: bool,
+    root: *const u8,
+    root_len: usize,
+    additional: *const u8,
+    additional_len: usize,
+    cache: *const DrillDiscoveryCache,
+    search_inside_photos_libraries: bool,
+    hints: *const u8,
+    hints_len: usize,
+) -> *mut DrillSearch {
+    #[cfg(not(target_os = "macos"))]
+    let _ = (hints, hints_len);
     let cache = if apps {
         None
     } else {
@@ -323,18 +375,24 @@ pub unsafe extern "C" fn drill_search_start_with_options(
         let (sender, receiver) = mpsc::sync_channel(1);
         let paused = Arc::new(Mutex::new(false));
         let startup_pause = paused.clone();
+        let options = SearchOptions {
+            search_inside_photos_libraries,
+            #[cfg(target_os = "macos")]
+            folder_hints: if !apps
+                && root.is_some()
+                && !hints.is_null()
+                && (1..=FolderHints::MAX_BUFFER_BYTES).contains(&hints_len)
+            {
+                // SAFETY: the caller lends readable bytes, and the length is bounded.
+                FolderHints::from_bytes(unsafe { std::slice::from_raw_parts(hints, hints_len) })
+            } else {
+                None
+            },
+        };
         thread::Builder::new()
             .name("drill-swift-start".into())
             .spawn(move || {
-                let result = start(
-                    text,
-                    apps,
-                    root,
-                    directories,
-                    cancel,
-                    cache,
-                    search_inside_photos_libraries,
-                );
+                let result = start(text, apps, root, directories, cancel, cache, options);
                 // Serialize this one-shot handoff with pause requests. Workers
                 // honor a pause during startup even if the UI stops polling.
                 let requested_pause = startup_pause.lock().unwrap();

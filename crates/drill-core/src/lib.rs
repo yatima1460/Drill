@@ -7,12 +7,18 @@ use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::SystemTime;
 mod discovery_cache;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod folder_hints;
 #[cfg(target_os = "macos")]
 mod macos_roots;
 mod mount;
 mod priority;
 pub use discovery_cache::DiscoveryCache;
 use discovery_cache::DiscoveryHints;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub use folder_hints::FolderHints;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+use folder_hints::ScopedFolderHints;
 #[cfg(target_os = "macos")]
 use macos_roots::{MusicExclusion, RootPolicy};
 use priority::Priority;
@@ -337,6 +343,9 @@ impl PreviewPaths {
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
 struct QueuedDir {
     discovery_hint: Option<std::cmp::Reverse<MatchKind>>,
+    // Keep the existing tier ahead of the optional folder ordering.
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    folder_priority: std::cmp::Reverse<(priority::SubtreeTier, usize)>,
     rank: Priority,
     canonical: PathBuf,
     #[cfg(target_os = "macos")]
@@ -349,6 +358,8 @@ impl QueuedDir {
     fn new(rank: Priority, canonical: PathBuf) -> Self {
         Self {
             discovery_hint: None,
+            #[cfg(any(target_os = "macos", all(test, unix)))]
+            folder_priority: std::cmp::Reverse(((rank.0).0, usize::MAX)),
             rank,
             canonical,
             #[cfg(target_os = "macos")]
@@ -360,6 +371,15 @@ impl QueuedDir {
 
     fn with_discovery_hint(mut self, hints: Option<&DiscoveryHints>) -> Self {
         self.discovery_hint = hints.and_then(|hints| hints.rank(&(self.rank.0).4));
+        self
+    }
+
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    fn with_folder_hint(mut self, hints: Option<&ScopedFolderHints>) -> Self {
+        let (tier, position) = &mut self.folder_priority.0;
+        if let Some(ordinal) = hints.and_then(|hints| hints.ordinal(&self.canonical, *tier)) {
+            *position = ordinal;
+        }
         self
     }
 
@@ -485,6 +505,8 @@ struct ScanContext<'a> {
     previews: Option<&'a PreviewPaths>,
     discovery_sample: Option<&'a DiscoveryCache>,
     discovery_hints: Option<&'a DiscoveryHints>,
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    folder_hints: Option<&'a ScopedFolderHints>,
     tx: &'a mpsc::SyncSender<(MatchKind, Entry)>,
     paused: &'a AtomicBool,
     cancel: &'a AtomicBool,
@@ -604,6 +626,8 @@ impl ScanContext<'_> {
                 let rank = priority::rank_dir(path.clone(), tier, modified);
                 let child =
                     QueuedDir::new(rank, canonical).with_discovery_hint(self.discovery_hints);
+                #[cfg(any(target_os = "macos", all(test, unix)))]
+                let child = child.with_folder_hint(self.folder_hints);
                 #[cfg(target_os = "macos")]
                 let child =
                     child.with_root_policy(queued.automatic_root, queued.exclude_music_from);
@@ -662,6 +686,8 @@ impl ScanContext<'_> {
 
 struct SearchConfig {
     discovery_cache: Option<DiscoveryCache>,
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    folder_hints: Option<FolderHints>,
     priority_context: Arc<priority::PriorityContext>,
     worker_count: usize,
     is_external_mount: fn(&Path) -> bool,
@@ -675,6 +701,8 @@ impl SearchConfig {
     fn from_env() -> Self {
         Self {
             discovery_cache: None,
+            #[cfg(any(target_os = "macos", all(test, unix)))]
+            folder_hints: None,
             priority_context: Arc::new(priority::PriorityContext::from_env()),
             worker_count: thread::available_parallelism()
                 .map_or(4, |v| v.get())
@@ -747,6 +775,29 @@ impl Search {
         cache: Option<DiscoveryCache>,
         search_inside_photos_libraries: bool,
     ) -> Self {
+        Self::start_filtered_with_folder_hints(
+            query,
+            roots,
+            startup_cancel,
+            filter,
+            cache,
+            search_inside_photos_libraries,
+            None,
+        )
+    }
+
+    /// Starts an explicit macOS search with optional scheduling hints relative to
+    /// the first supplied root. Other queued directories use the usual priority.
+    #[cfg(target_os = "macos")]
+    pub fn start_filtered_with_folder_hints(
+        query: SearchQuery,
+        roots: Vec<PathBuf>,
+        startup_cancel: Arc<AtomicBool>,
+        filter: FileFilter,
+        cache: Option<DiscoveryCache>,
+        search_inside_photos_libraries: bool,
+        folder_hints: Option<FolderHints>,
+    ) -> Self {
         Self::start_with_config(
             query,
             roots,
@@ -755,6 +806,7 @@ impl Search {
             None,
             SearchConfig {
                 discovery_cache: cache,
+                folder_hints,
                 root_policy: RootPolicy {
                     search_inside_photos_libraries,
                     ..RootPolicy::default()
@@ -896,6 +948,8 @@ impl Search {
     ) -> Self {
         let SearchConfig {
             discovery_cache,
+            #[cfg(any(target_os = "macos", all(test, unix)))]
+            folder_hints,
             priority_context,
             worker_count,
             is_external_mount,
@@ -932,7 +986,14 @@ impl Search {
         let mut external_queue = BinaryHeap::new();
         #[cfg(target_os = "macos")]
         let mut explicit_root_paths = HashSet::new();
+        #[cfg(any(target_os = "macos", all(test, unix)))]
+        let mut primary_folder_hints = folder_hints.filter(|_| filter == FileFilter::All);
+        #[cfg(any(target_os = "macos", all(test, unix)))]
+        let mut folder_hints = None;
         for path in roots {
+            // Consume the hints even if their original root cannot be scanned.
+            #[cfg(any(target_os = "macos", all(test, unix)))]
+            let primary_hints = primary_folder_hints.take();
             #[cfg(target_os = "macos")]
             let automatic_root = {
                 let automatic = explicit_root_count == 0;
@@ -961,6 +1022,10 @@ impl Search {
             let Ok(canonical) = fs::canonicalize(resolved) else {
                 continue;
             };
+            #[cfg(any(target_os = "macos", all(test, unix)))]
+            if let Some(hints) = primary_hints {
+                folder_hints = Some(Arc::new(hints.scope(canonical.clone())));
+            }
             if !visited.insert(canonical.clone()) {
                 continue;
             }
@@ -977,6 +1042,8 @@ impl Search {
             let tier = priority_context.root_tier(&path, &canonical, system_attribute);
             let queued = QueuedDir::new(priority::rank_dir(path, tier, modified), canonical)
                 .with_discovery_hint(discovery_hints.as_deref());
+            #[cfg(any(target_os = "macos", all(test, unix)))]
+            let queued = queued.with_folder_hint(folder_hints.as_deref());
             #[cfg(target_os = "macos")]
             let queued = {
                 // A prequeued default descendant can otherwise prevent an
@@ -1017,6 +1084,8 @@ impl Search {
             let previews = previews.clone();
             let discovery_sample = discovery_sample.clone();
             let discovery_hints = discovery_hints.clone();
+            #[cfg(any(target_os = "macos", all(test, unix)))]
+            let folder_hints = folder_hints.clone();
             let priority_context = priority_context.clone();
             let startup_lifetime = startup_cancel.clone();
             workers.push(thread::spawn(move || {
@@ -1031,6 +1100,8 @@ impl Search {
                     previews: previews.as_deref(),
                     discovery_sample: discovery_sample.as_ref(),
                     discovery_hints: discovery_hints.as_deref(),
+                    #[cfg(any(target_os = "macos", all(test, unix)))]
+                    folder_hints: folder_hints.as_deref(),
                     tx: &tx,
                     paused: &paused,
                     cancel: &cancel,
@@ -1619,6 +1690,95 @@ mod tests {
         ))
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn folder_hints_reorder_visible_directories_without_changing_matches() {
+        let directory = test_directory::private_temp_dir_in(Path::new("/tmp"));
+        let root = directory.path();
+        for dir in ["a", "medium", "longest/nested", ".hidden"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in [
+            "a/needle",
+            "medium/needle-prefix",
+            "longest/nested/has-needle",
+            ".hidden/needle-hidden",
+            "longest/nested/unrelated",
+        ] {
+            fs::write(root.join(file), []).unwrap();
+        }
+        let collect = |folder_hints| {
+            let search = Search::start_with_config(
+                SearchQuery::parse("needle"),
+                vec![root.to_path_buf()],
+                Arc::new(AtomicBool::new(false)),
+                FileFilter::All,
+                None,
+                SearchConfig {
+                    folder_hints,
+                    worker_count: 1,
+                    ..SearchConfig::from_env()
+                },
+            );
+            let mut hits = Vec::new();
+            loop {
+                match search
+                    .receiver
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                {
+                    Ok((rank, entry)) => hits.push((entry.name, rank)),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return hits,
+                    Err(error) => panic!("search did not finish: {error}"),
+                }
+            }
+        };
+        let ordinary = collect(None);
+        assert_eq!(
+            ordinary,
+            [
+                ("needle".into(), MatchKind::Exact),
+                ("needle-prefix".into(), MatchKind::Prefix),
+                ("has-needle".into(), MatchKind::Partial),
+                ("needle-hidden".into(), MatchKind::Prefix),
+            ]
+        );
+        let hints = FolderHints::from_bytes(b".hidden\0longest/nested\0medium\0longest\0");
+        let hinted = collect(hints);
+        assert_eq!(
+            hinted,
+            [
+                ordinary[2].clone(),
+                ordinary[1].clone(),
+                ordinary[0].clone(),
+                ordinary[3].clone(),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_primary_root_does_not_transfer_folder_hints() {
+        let directory = test_directory::private_temp_dir_in(Path::new("/tmp"));
+        let root = directory.path();
+        for (dir, file) in [("a", "needle-first"), ("longer", "needle-last")] {
+            fs::create_dir(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join(file), []).unwrap();
+        }
+        let search = Search::start_with_config(
+            SearchQuery::parse("needle"),
+            vec![root.join("missing"), root.to_path_buf()],
+            Arc::new(AtomicBool::new(false)),
+            FileFilter::All,
+            None,
+            SearchConfig {
+                folder_hints: FolderHints::from_bytes(b"longer\0"),
+                worker_count: 1,
+                ..SearchConfig::from_env()
+            },
+        );
+        assert_eq!(collect_names(&search), ["needle-first", "needle-last"]);
+    }
+
     #[test]
     fn search_threads_root_and_inherited_child_tiers_into_visit_order() {
         let directory = private_temp_dir();
@@ -1962,6 +2122,8 @@ mod tests {
             previews: None,
             discovery_sample: None,
             discovery_hints: None,
+            #[cfg(any(target_os = "macos", all(test, unix)))]
+            folder_hints: None,
             tx: &tx,
             paused: &paused,
             cancel: &cancel,
