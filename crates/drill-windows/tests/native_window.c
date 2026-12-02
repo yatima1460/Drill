@@ -27,7 +27,7 @@ static const WCHAR *const files[] = {
 };
 static WCHAR paths[ARRAYSIZE(files)][MAX_PATH];
 static WCHAR tree_folders[2][MAX_PATH], tree_files[2][MAX_PATH];
-static WCHAR thumbnail_paths[3][MAX_PATH];
+static WCHAR thumbnail_paths[4][MAX_PATH];
 
 static void fail(const char *message) {
     fprintf(stderr, "Native window test failed during %s: %s (Win32 error %lu)\n", stage, message, GetLastError());
@@ -916,7 +916,14 @@ static RECT grid_icon_rect(void) {
     return rect;
 }
 
-static void expect_grid_thumbnail(COLORREF color, bool portrait) {
+static bool near_color(COLORREF pixel, COLORREF expected, int tolerance) {
+    return pixel != CLR_INVALID &&
+           abs(GetRValue(pixel) - GetRValue(expected)) <= tolerance &&
+           abs(GetGValue(pixel) - GetGValue(expected)) <= tolerance &&
+           abs(GetBValue(pixel) - GetBValue(expected)) <= tolerance;
+}
+
+static void expect_grid_thumbnail(COLORREF left, COLORREF right, bool portrait, bool half_alpha, int tolerance) {
     RECT rect = grid_icon_rect();
     int width = rect.right - rect.left, height = rect.bottom - rect.top;
     int side = MulDiv(96, (int)GetDpiForWindow(list), 96);
@@ -936,13 +943,20 @@ static void expect_grid_thumbnail(COLORREF color, bool portrait) {
         background = GetPixel(dc, x - width / 3, y - height / 3);
         translucent = GetPixel(dc, x, y + height * 3 / 16);
         ReleaseDC(list, dc);
-        bool alpha_matches = portrait ||
-            (abs(2 * GetRValue(translucent) - GetRValue(color) - GetRValue(background)) <= 4 &&
-             abs(2 * GetGValue(translucent) - GetGValue(color) - GetGValue(background)) <= 4 &&
-             abs(2 * GetBValue(translucent) - GetBValue(color) - GetBValue(background)) <= 4);
-        if (center == color && background != color && background != CLR_INVALID &&
-            before == (portrait ? background : color) && after == (portrait ? background : color) &&
-            above == (portrait ? color : background) && below == (portrait ? color : background) &&
+        bool alpha_matches = !half_alpha ||
+            (abs(2 * GetRValue(translucent) - GetRValue(left) - GetRValue(background)) <= 4 &&
+             abs(2 * GetGValue(translucent) - GetGValue(left) - GetGValue(background)) <= 4 &&
+             abs(2 * GetBValue(translucent) - GetBValue(left) - GetBValue(background)) <= 4);
+        // The two halves of the JPEG meet at the center. Check the solid
+        // areas away from the seam while still sampling the opaque PNG center.
+        bool artwork_matches = portrait ?
+            near_color(center, left, tolerance) && near_color(above, left, tolerance) &&
+            near_color(below, left, tolerance) && before == background && after == background :
+            (left != right || near_color(center, left, tolerance)) &&
+            near_color(before, left, tolerance) && near_color(after, right, tolerance) &&
+            above == background && below == background;
+        if (background != CLR_INVALID && !near_color(background, left, tolerance) &&
+            !near_color(background, right, tolerance) && artwork_matches &&
             alpha_matches) {
             if (++stable == 3) return;
         } else {
@@ -952,9 +966,9 @@ static void expect_grid_thumbnail(COLORREF color, bool portrait) {
     RECT final = grid_icon_rect();
     fprintf(stderr, "Grid icon bounds (%ld,%ld,%ld,%ld), final (%ld,%ld,%ld,%ld), DPI side %d.\n",
             rect.left, rect.top, rect.right, rect.bottom, final.left, final.top, final.right, final.bottom, side);
-    fprintf(stderr, "COLORREF expected %08lx; center %08lx, left %08lx, right %08lx, above %08lx, "
+    fprintf(stderr, "COLORREF expected left %08lx and right %08lx; center %08lx, left %08lx, right %08lx, above %08lx, "
             "below %08lx, background %08lx, translucent %08lx.\n",
-            color, center, before, after, above, below, background, translucent);
+            left, right, center, before, after, above, below, background, translucent);
     fail("96-pixel thumbnail and transparent aspect-fit padding");
 }
 
@@ -1039,13 +1053,20 @@ static void test_thumbnails(void) {
         "\x21\xa1\x9b\xa1\x0f\xce\x0b\x02\x93\xcf\x51\x0c"
         "\x77\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60"
         "\x82";
-    static const WCHAR *const names[] = {L"thumbnail landscape.png", L"thumbnail portrait.png", L"thumbnail corrupt.png"};
+    enum { LANDSCAPE, PORTRAIT, CORRUPT, JPEG };
+    static const WCHAR *const names[] = {
+        L"thumbnail landscape.png", L"thumbnail portrait.png", L"thumbnail corrupt.png", L"thumbnail progressive.JPEG"
+    };
     static const char *const bytes[] = {landscape, portrait, landscape};
     static const DWORD lengths[] = {sizeof(landscape) - 1, sizeof(portrait) - 1, 12};
     stage = "creating image thumbnail fixtures";
     for (unsigned i = 0; i < ARRAYSIZE(names); ++i) {
         int n = swprintf(thumbnail_paths[i], MAX_PATH, L"%ls\\%ls", root, names[i]);
         REQUIRE(n > 0 && n < MAX_PATH);
+        if (i == JPEG) {
+            REQUIRE(CopyFileW(L"tools\\exe-icon-wasm\\tests\\fixtures\\thumbnail-progressive.jpg", thumbnail_paths[i], TRUE));
+            continue;
+        }
         HANDLE file = CreateFileW(thumbnail_paths[i], GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
         REQUIRE(file != INVALID_HANDLE_VALUE);
         DWORD wrote = 0;
@@ -1055,24 +1076,29 @@ static void test_thumbnails(void) {
 
     stage = "checking large grid spacing and landscape thumbnail pixels";
     select_view(1);
-    search_fixture(names[0], 1);
+    search_fixture(names[LANDSCAPE], 1);
     LRESULT spacing = message(list, LVM_GETITEMSPACING, FALSE, 0);
     int stride = MulDiv(148, (int)GetDpiForWindow(list), 96);
     REQUIRE(LOWORD(spacing) == stride && HIWORD(spacing) == stride);
+    COLORREF pink = RGB(217, 25, 197), cyan = RGB(31, 205, 231);
     // The pinned local-file reader requires native Windows volume information.
-    if (use_msaa) expect_grid_thumbnail(RGB(217, 25, 197), false);
+    if (use_msaa) expect_grid_thumbnail(pink, pink, false, true, 0);
+
+    stage = "checking progressive JPEG thumbnail after replacing the query";
+    search_fixture(names[JPEG], 1);
+    if (use_msaa) expect_grid_thumbnail(RGB(255, 0, 0), RGB(0, 0, 255), false, false, 5);
 
     stage = "checking portrait thumbnail after replacing the query";
-    search_fixture(names[1], 1);
-    if (use_msaa) expect_grid_thumbnail(RGB(31, 205, 231), true);
+    search_fixture(names[PORTRAIT], 1);
+    if (use_msaa) expect_grid_thumbnail(cyan, cyan, true, false, 0);
 
     stage = "checking the compact table reuses the portrait thumbnail";
     select_view(0);
-    if (use_msaa) expect_icon(RGB(31, 205, 231), true);
+    if (use_msaa) expect_icon(cyan, true);
 
     stage = "checking corrupt image fallback in the compact table";
-    search_fixture(names[2], 1);
-    expect_icon(RGB(31, 205, 231), false);
+    search_fixture(names[CORRUPT], 1);
+    expect_icon(cyan, false);
     for (unsigned i = 0; i < ARRAYSIZE(thumbnail_paths); ++i) {
         REQUIRE(DeleteFileW(thumbnail_paths[i]));
         thumbnail_paths[i][0] = 0;
