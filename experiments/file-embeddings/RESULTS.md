@@ -19,7 +19,7 @@ A separate native control added `fuzzy:` to the same typo, paraphrase, and no-an
 
 ## Ambiguous filename fixture
 
-An independently authored supplement contains 55 curated and 1,000 generated files. Its 12 holdout queries each matched two or three filenames in Drill. All labeled files already appeared in the first five. Across five repeats, embedding reranking moved the intended file to first for 12 of 12 queries, up from 6 of 12 for Drill. Mean reciprocal rank rose from 0.74 to 1.00, and median final latency rose from 0.67 ms to 7.36 ms.
+An independently authored supplement contains 55 curated and 1,000 generated files. Its 12 holdout queries each matched two or three filenames in Drill. All labeled files already appeared in the first five. Across five repeats, embedding reranking moved the intended file to first for 12 of 12 queries, up from 6 of 12 for Drill. Mean reciprocal rank rose from 0.74 to 1.00, and median final latency rose from 0.67 ms to 7.36 ms. A post-hoc stable sort by basename length also scored 12 of 12. Each intended basename was shortest or tied for shortest among its candidates, so this fixture favored the simple heuristic.
 
 ## Scaling and resource use
 
@@ -30,9 +30,9 @@ An independently authored supplement contains 55 curated and 1,000 generated fil
 
 The larger run used the same labeled queries and three repeats. Embedding recall@5 fell to 78%, and hybrid recall remained at 83%. The model file is 80.2 MiB. Fresh server startup took 119 ms in the primary run, and sampled server RSS was 187–192 MiB. Packed-vector size counts float32 payloads. RSS samples cover the model server process.
 
-Native timings begin at `Search::start` over the fixture root. Final estimates add measured serial components, including loopback HTTP, normalization, and Python cosine scoring where used. Vector build timing starts with the corpus hydrated and the model healthy. Query timings use the warm filesystem fixture and an already built index.
+Native timings begin at `Search::start` over the fixture root. Final estimates add measured serial components, including loopback HTTP, normalization, and Python cosine scoring where used. Vector build timing starts after the corpus files exist and the model is healthy. Query timings use the warm filesystem fixture and an already built index.
 
-The experiment supports two uses worth evaluating on a larger fixture. Embeddings can reorder a short, ambiguous result list and recover paraphrases that literal and fuzzy search miss. Full-corpus retrieval also adds a startup indexing cost and can suggest a plausible file with the wrong date or identifier.
+Embeddings showed their clearest benefit on paraphrases. An optional semantic mode would let users trade query and indexing time for those results. Both semantic methods can suggest a plausible file with the wrong date or identifier.
 
 ## Reproduce
 
