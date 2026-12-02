@@ -1,0 +1,21 @@
+split	group	query	expected
+dev	partial	invoice 1042	Work/Coral/Accounts/Invoice-1042.pdf
+dev	partial	approved expense policy	Work/Coral/Accounts/Expense-Policy-Approved.pdf
+dev	partial	handoff Riley to Noor	Work/Coral/People/Riley-to-Noor-Handoff.md
+dev	partial	insurance certificate	Work/Coral/Legal/Insurance-Certificate.pdf
+dev	partial	client release notes	Work/Coral/Engineering/Client-Release-Notes.md
+dev	partial	Berlin to Prague bus	Personal/Routes/Berlin-to-Prague-Bus.pdf
+dev	partial	April 8 board agenda	Personal/Association/April-8-Board-Agenda.pdf
+dev	partial	gallery ticket 418.pkpass	Personal/Passes/Gallery-Ticket-418.pkpass
+holdout	partial	sensor calibration guide v2	Work/Beacon/Engineering/Sensor-Calibration-Guide-v2.pdf
+holdout	partial	export from SQLite to Parquet	Work/Beacon/Engineering/Export-from-SQLite-to-Parquet.md
+holdout	partial	loading dock emergency exit map	Work/Beacon/Warehouse/Loading-Dock-Emergency-Exit-Map.pdf
+holdout	partial	pallet barcode labels	Work/Beacon/Warehouse/Pallet-Barcode-Labels.ai
+holdout	partial	executed distribution agreement	Work/Beacon/Legal/Executed-Distribution-Agreement.pdf
+holdout	partial	SR-2058 closure notice	Work/Beacon/Support/SR-2058-Closure-Notice.eml
+holdout	partial	June 3 plumber receipt	Personal/Household/June-3-Plumber-Receipt.pdf
+holdout	partial	parking permit renewal form	Personal/Household/Parking-Permit-Renewal-Form.pdf
+holdout	partial	canoe trip contact sheet	Personal/Pictures/Summer-Canoe-Trip-Contact-Sheet.pdf
+holdout	partial	waterbird count 2025.csv	Personal/Birding/Waterbird-Count-2025.csv
+holdout	partial	gym key copy receipt	Personal/Community/Gym-Key-Copy-Receipt.pdf
+holdout	partial	east gate access log	Personal/Community/East-Gate-Access-Log.csv
