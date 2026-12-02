@@ -7,7 +7,7 @@ const PE_FUEL: u64 = 80_000_000;
 // single frame in LM Studio's icon used 328 million fuel on the shipped guest.
 const ICNS_FUEL: u64 = 400_000_000;
 const GIF_FUEL: u64 = 6_000_000_000;
-// A 16 MP PNG used 3.74 billion fuel on the bundled decoder.
+// A 12.6 MP RGBA PNG used 4.31 billion fuel on the bundled decoder.
 const THUMBNAIL_FUEL: u64 = 6_000_000_000;
 pub(super) const THUMBNAIL_BYTES: usize = 96 * 96 * 4;
 

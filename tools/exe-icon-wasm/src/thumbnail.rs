@@ -1,4 +1,7 @@
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage};
+use image::{
+    DynamicImage, GenericImageView, ImageBuffer, ImageDecoder, ImageFormat, ImageReader, Limits,
+    Pixel, Primitive, Rgba, RgbaImage,
+};
 use std::io::Cursor;
 
 const SIDE: u32 = 96;
@@ -25,9 +28,13 @@ pub(super) fn extract(bytes: &[u8]) -> Option<Vec<u8>> {
     }
 
     let orientation = decoder.orientation().ok()?;
-    let mut fitted = DynamicImage::from_decoder(decoder)
-        .ok()?
-        .thumbnail(SIDE, SIDE);
+    let mut fitted = match DynamicImage::from_decoder(decoder).ok()? {
+        DynamicImage::ImageLumaA8(image) => thumbnail_with_alpha(&image),
+        DynamicImage::ImageRgba8(image) => thumbnail_with_alpha(&image),
+        DynamicImage::ImageLumaA16(image) => thumbnail_with_alpha(&image),
+        DynamicImage::ImageRgba16(image) => thumbnail_with_alpha(&image),
+        opaque => opaque.thumbnail(SIDE, SIDE),
+    };
     // Orient after scaling so rotations and flips touch at most 96 × 96 pixels.
     fitted.apply_orientation(orientation);
     let fitted = fitted.into_rgba8();
@@ -39,6 +46,53 @@ pub(super) fn extract(bytes: &[u8]) -> Option<Vec<u8>> {
         i64::from((SIDE - fitted.height()) / 2),
     );
     Some(thumbnail.into_raw())
+}
+
+// Expose premultiplied samples on demand to avoid another source-sized allocation.
+// Multiplying alpha by the channel maximum keeps all four samples in the same range.
+// A u32 holds the exact products even for 16-bit channels.
+struct Premultiplied<'a, P: Pixel>(&'a ImageBuffer<P, Vec<P::Subpixel>>);
+
+impl<P: Pixel> GenericImageView for Premultiplied<'_, P>
+where
+    P::Subpixel: Into<u32>,
+{
+    type Pixel = Rgba<u32>;
+
+    fn dimensions(&self) -> (u32, u32) {
+        self.0.dimensions()
+    }
+
+    fn get_pixel(&self, x: u32, y: u32) -> Self::Pixel {
+        let [red, green, blue, alpha] = self.0.get_pixel(x, y).to_rgba().0.map(Into::into);
+        let max: u32 = P::Subpixel::DEFAULT_MAX_VALUE.into();
+        Rgba([red * alpha, green * alpha, blue * alpha, max * alpha])
+    }
+}
+
+fn thumbnail_with_alpha<P>(image: &ImageBuffer<P, Vec<P::Subpixel>>) -> DynamicImage
+where
+    P: Pixel,
+    P::Subpixel: Into<u32>,
+{
+    let (width, height) = image.dimensions();
+    let longest = width.max(height);
+    let fit = |dimension: u32| ((dimension * SIDE + longest / 2) / longest).max(1);
+    let (width, height) = (fit(width), fit(height));
+    let averaged = image::imageops::thumbnail(&Premultiplied(image), width, height);
+    let max: u32 = P::Subpixel::DEFAULT_MAX_VALUE.into();
+    let max_alpha = u64::from(max).pow(2);
+    let straight = RgbaImage::from_fn(width, height, |x, y| {
+        let [red, green, blue, alpha] = averaged.get_pixel(x, y).0.map(u64::from);
+        let alpha8 = ((alpha * 255 + max_alpha / 2) / max_alpha) as u8;
+        if alpha8 == 0 {
+            return Rgba([0; 4]);
+        }
+        let [red, green, blue] =
+            [red, green, blue].map(|channel| ((channel * 255 + alpha / 2) / alpha) as u8);
+        Rgba([red, green, blue, alpha8])
+    });
+    DynamicImage::ImageRgba8(straight)
 }
 
 #[cfg(test)]
@@ -65,8 +119,8 @@ mod tests {
 
     #[test]
     fn fits_both_aspect_ratios_with_transparent_padding_and_straight_alpha() {
-        let color = [120, 60, 30, 128];
-        for (width, height) in [(192, 96), (96, 192)] {
+        let color = [121, 61, 31, 128];
+        for (width, height) in [(192, 96), (96, 192), (8, 4), (4, 8)] {
             let result = extract(&png(width, height, color)).unwrap();
             let output = RgbaImage::from_raw(SIDE, SIDE, result).unwrap();
             let (left, top) = if width > height { (0, 24) } else { (24, 0) };
@@ -79,6 +133,46 @@ mod tests {
                 };
                 assert_eq!(pixel.0, expected);
             }
+        }
+    }
+
+    #[test]
+    fn resizes_rgba_without_blending_hidden_colors() {
+        let pixels = [255, 0, 0, 255, 0, 0, 255, 0].repeat(96 * 96);
+        let mut bytes = Vec::new();
+        PngEncoder::new(&mut bytes)
+            .write_image(&pixels, 192, 96, ExtendedColorType::Rgba8)
+            .unwrap();
+        let output = RgbaImage::from_raw(SIDE, SIDE, extract(&bytes).unwrap()).unwrap();
+        assert_eq!(output.get_pixel(0, 48).0, [255, 0, 0, 128]);
+        assert_eq!(output.get_pixel(95, 48).0, [255, 0, 0, 128]);
+    }
+
+    #[test]
+    fn resizes_rgba16_and_grayscale_alpha_with_straight_output() {
+        for (color_type, samples, expected) in [
+            (ExtendedColorType::La8, vec![61, 128], [61, 61, 61, 128]),
+            (
+                ExtendedColorType::La16,
+                vec![61, 61, 128, 128],
+                [61, 61, 61, 128],
+            ),
+            (
+                ExtendedColorType::Rgba16,
+                vec![121, 121, 61, 61, 31, 31, 128, 128],
+                [121, 61, 31, 128],
+            ),
+        ] {
+            let mut bytes = Vec::new();
+            PngEncoder::new(&mut bytes)
+                .write_image(&samples, 1, 1, color_type)
+                .unwrap();
+            let output = extract(&bytes).unwrap();
+            assert!(output
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| *pixel == expected));
         }
     }
 
