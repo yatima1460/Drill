@@ -364,6 +364,7 @@ static LRESULT CALLBACK control_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, 
     // The controls also request image data for hit testing and accessibility.
     // Only their drawing pass should start thumbnail work.
     if ((hwnd == ui->table || hwnd == ui->tree) && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {
+        drill_win_prepare_icons(ui->actions, hwnd == ui->table && ui->view == MENU_GRID);
         HWND previous = ui->painting_results;
         ui->painting_results = hwnd;
         LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);

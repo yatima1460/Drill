@@ -226,6 +226,7 @@ fn main() {
             "src/window_preferences.c",
             "src/window_icons.c",
             "src/window_icon_path.h",
+            "src/window_icon_slots.h",
             "src/window_panels.c",
             "src/window_search_settings.c",
             "src/window_ai_settings.c",

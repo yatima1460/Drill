@@ -6,6 +6,7 @@ typedef struct DrillWinIcons DrillWinIcons;
 DrillWinIcons *drill_win_icons_create(HWND owner, HWND table, HWND tree, DrillModel *model);
 void drill_win_icons_destroy(DrillWinIcons *icons);
 void drill_win_icons_reset(DrillWinIcons *icons);
+void drill_win_icons_prepare_view(DrillWinIcons *icons, bool grid);
 int drill_win_icons_get(DrillWinIcons *icons, uint64_t id, bool exe, bool appimage, bool large, bool painting);
 
 HWND drill_panel_show(HWND owner, HWND previous, bool settings,
@@ -147,6 +148,10 @@ bool drill_win_monospace(const DrillWinActions *actions) {
 
 void drill_win_reset_icons(DrillWinActions *actions) {
     if (actions && actions->icons) drill_win_icons_reset(actions->icons);
+}
+
+void drill_win_prepare_icons(DrillWinActions *actions, bool grid) {
+    if (actions) drill_win_icons_prepare_view(actions->icons, grid);
 }
 
 static WCHAR *win_copy_cell(const char *utf8) {

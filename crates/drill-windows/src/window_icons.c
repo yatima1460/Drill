@@ -8,8 +8,9 @@
 #include <string.h>
 #include "../../drill-desktop/include/DrillDesktop.h"
 #include "window_icon_path.h"
+#include "window_icon_slots.h"
 
-enum { ICON_SIDE = 32, MAX_ICON_SIDE = 256, ICON_SLOTS = 192, TYPE_JOBS = 64 };
+enum { ICON_SIDE = 32, MAX_ICON_SIDE = 256, TYPE_JOBS = ICON_TYPE_MARGIN };
 static const WCHAR type_worker_property[] = L"software.drill.TypeIcons";
 
 typedef struct {
@@ -32,7 +33,6 @@ typedef struct {
 typedef struct {
     uint64_t id;  // Embedded icons use the model's stable row ID. Types share an entry.
     DrillTypeName extension;
-    uint64_t used;
     int large_index;
 } DrillIconSlot;
 
@@ -42,10 +42,11 @@ typedef struct DrillWinIcons {
     DrillTypeWorker *worker;
     HIMAGELIST images, large_images;
     int file, folder, application, large_file, large_folder, large_application;
-    int first_slot, count, size, large_size;
+    int first_slot, count, slot_limit, size, large_size;
     uint64_t clock, generation;
     uint64_t misses[512];
-    DrillIconSlot slots[ICON_SLOTS];
+    DrillIconSlot slots[ICON_MAX_SLOTS];
+    uint64_t used[ICON_MAX_SLOTS];
 } DrillWinIcons;
 
 // The Shell can return a transparent placeholder, particularly under Wine.
@@ -306,6 +307,7 @@ void drill_win_icons_reset(DrillWinIcons *icons) {
     int size = min(MulDiv(ICON_SIDE, (int)scale, 96), 192);
     int large = min(MulDiv(DRILL_THUMBNAIL_SIDE, (int)scale, 96), MAX_ICON_SIDE);
     icons->count = 0;
+    icons->slot_limit = ICON_DEFAULT_SLOTS;
     icons->clock = 0;
     ++icons->generation;
     memset(icons->misses, 0, sizeof(icons->misses));
@@ -343,6 +345,18 @@ void drill_win_icons_reset(DrillWinIcons *icons) {
     TreeView_SetImageList(icons->tree, images, TVSIL_NORMAL);
     if (previous) ImageList_Destroy(previous);
     if (previous_large) ImageList_Destroy(previous_large);
+}
+
+void drill_win_icons_prepare_view(DrillWinIcons *icons, bool grid) {
+    if (!icons) return;
+    RECT client;
+    icons->slot_limit = ICON_DEFAULT_SLOTS;
+    if (grid && GetClientRect(icons->table, &client)) {
+        DWORD spacing = (DWORD)SendMessageW(icons->table, LVM_GETITEMSPACING, FALSE, 0);
+        // Image-list backing storage grows only as new images arrive. Keep
+        // existing slots through view changes and transient window resizes.
+        icons->slot_limit = icon_grid_slot_limit(client.right, client.bottom, LOWORD(spacing), HIWORD(spacing));
+    }
 }
 
 DrillWinIcons *drill_win_icons_create(HWND owner, HWND table, HWND tree, DrillModel *model) {
@@ -388,8 +402,8 @@ void drill_win_icons_destroy(DrillWinIcons *icons) {
 static int find_list_icon(DrillWinIcons *icons, uint64_t id, const WCHAR *extension) {
     for (int i = 0; i < icons->count; ++i) {
         DrillIconSlot *slot = &icons->slots[i];
-        if (slot->id == id && (id || same_icon_type(slot->extension, extension))) {
-            slot->used = ++icons->clock;
+        if (icons->used[i] && slot->id == id && (id || same_icon_type(slot->extension, extension))) {
+            icons->used[i] = ++icons->clock;
             return i;
         }
     }
@@ -398,26 +412,26 @@ static int find_list_icon(DrillWinIcons *icons, uint64_t id, const WCHAR *extens
 
 static int store_list_icon(DrillWinIcons *icons, uint64_t id, const WCHAR *extension,
                            HICON image, HICON large_image) {
-    int slot = icons->count;
-    if (slot == ICON_SLOTS) {
-        slot = 0;
-        for (int i = 1; i < icons->count; ++i)
-            if (icons->slots[i].used < icons->slots[slot].used) slot = i;
-    }
+    int slot = icon_next_slot(icons->count, icons->slot_limit, icons->used);
     int position = icons->first_slot + slot;
     int index = ImageList_ReplaceIcon(icons->images,
         position < ImageList_GetImageCount(icons->images) ? position : -1, image);
-    if (index >= 0 && icons->large_images) {
-        icons->slots[slot].large_index =
-            ImageList_ReplaceIcon(icons->large_images, icons->slots[slot].large_index,
-                                  large_image ? large_image : image);
-    }
+    int large_index = !icons->large_images || index < 0 ? -1 :
+        ImageList_ReplaceIcon(icons->large_images, icons->slots[slot].large_index,
+                              large_image ? large_image : image);
     DestroyIcon(image);
     if (large_image) DestroyIcon(large_image);
     if (index < 0) return -1;
+    if (icons->large_images && large_index < 0) {
+        // The small image changed. Drop its old cache key and let a later
+        // paint retry the missing large image without binding it to that key.
+        icons->used[slot] = 0;
+        return -1;
+    }
     if (slot == icons->count) ++icons->count;
     icons->slots[slot].id = id;
-    icons->slots[slot].used = ++icons->clock;
+    icons->slots[slot].large_index = large_index;
+    icons->used[slot] = ++icons->clock;
     if (!id) memcpy(icons->slots[slot].extension, extension, (wcslen(extension) + 1) * sizeof(WCHAR));
     return slot;
 }

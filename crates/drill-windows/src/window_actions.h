@@ -30,6 +30,7 @@ int drill_win_folder_icon(const DrillWinActions *actions);
 bool drill_win_highlight(const DrillWinActions *actions);
 bool drill_win_monospace(const DrillWinActions *actions);
 void drill_win_reset_icons(DrillWinActions *actions);
+void drill_win_prepare_icons(DrillWinActions *actions, bool grid);
 bool drill_win_dark(const DrillWinActions *actions);
 void drill_win_refresh_theme(DrillWinActions *actions);
 void drill_win_set_preference(DrillWinActions *actions, unsigned key, unsigned value);

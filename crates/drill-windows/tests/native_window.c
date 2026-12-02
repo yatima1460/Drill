@@ -13,6 +13,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "../src/adapters.h"
+#include "../src/window_icon_slots.h"
 
 static const char *stage = "startup";
 static bool use_msaa = true;
@@ -938,6 +939,49 @@ static void expect_grid_thumbnail(COLORREF color, bool portrait) {
     fail("96-pixel thumbnail and transparent aspect-fit padding");
 }
 
+static void test_grid_cache(void) {
+    stage = "checking grid cache sizing and repeated 4K paints";
+    enum { VIEWPORT_TILES = 26 * 15 };
+    int limit = icon_grid_slot_limit(3840, 2160, 148, 148);
+    REQUIRE(limit == 27 * 16 + ICON_TYPE_MARGIN);
+    REQUIRE(icon_grid_slot_limit(7680, 4320, 148, 148) == 53 * 31 + ICON_TYPE_MARGIN);
+    REQUIRE(icon_grid_slot_limit(3840, 2160, 296, 296) == ICON_DEFAULT_SLOTS);
+    REQUIRE(icon_grid_slot_limit(3840, 2160, 0, 0) == ICON_DEFAULT_SLOTS);
+    REQUIRE(icon_grid_slot_limit(INT32_MAX, INT32_MAX, 1, 1) == ICON_MAX_SLOTS);
+
+    uint64_t used[ICON_MAX_SLOTS] = {0}, clock = 0;
+    int keys[ICON_MAX_SLOTS] = {0}, count = ICON_DEFAULT_SLOTS;
+    for (int i = 0; i < count; ++i) {
+        keys[i] = i + 1;
+        used[i] = ++clock;
+    }
+
+    for (int paint = 0; paint < 3; ++paint) {
+        int loads = 0;
+        for (int i = 0; i < VIEWPORT_TILES; ++i) {
+            int key = ICON_DEFAULT_SLOTS + 1 + i;
+            int slot = 0;
+            while (slot < count && keys[slot] != key) ++slot;
+            if (slot == count) {
+                slot = icon_next_slot(count, limit, used);
+                if (slot == count) ++count;
+                keys[slot] = key;
+                ++loads;
+            }
+            used[slot] = ++clock;
+        }
+        REQUIRE(loads == (paint == 0 ? VIEWPORT_TILES : 0));
+        if (paint == 0) {
+            for (int i = 0; i < ICON_TYPE_MARGIN; ++i) {
+                int slot = icon_next_slot(count, limit, used);
+                if (slot == count) ++count;
+                keys[slot] = -1 - i;
+                used[slot] = ++clock;
+            }
+        }
+    }
+}
+
 static void test_thumbnails(void) {
     // Solid-color 96×48 and 48×96 PNGs. The landscape's bottom quarter has half alpha.
     static const BYTE landscape[] = {
@@ -1384,6 +1428,8 @@ int wmain(int argc, WCHAR **argv) {
         fputs("Usage on a controlled desktop: drill-native-window.exe <path-to-Drill.exe>\n", stderr);
         return 2;
     }
+    test_grid_cache();
+    stage = "startup";
     if (use_msaa) {
         REQUIRE(SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED)));
     } else {
