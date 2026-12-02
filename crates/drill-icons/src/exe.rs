@@ -7,6 +7,9 @@ const PE_FUEL: u64 = 80_000_000;
 // single frame in LM Studio's icon used 328 million fuel on the shipped guest.
 const ICNS_FUEL: u64 = 400_000_000;
 const GIF_FUEL: u64 = 6_000_000_000;
+// A 16 MP PNG used 3.74 billion fuel on the bundled decoder.
+const THUMBNAIL_FUEL: u64 = 6_000_000_000;
+pub(super) const THUMBNAIL_BYTES: usize = 96 * 96 * 4;
 
 pub(super) struct Decoder {
     module: Module,
@@ -21,18 +24,15 @@ impl Decoder {
         Some(Self { module })
     }
     pub(super) fn decode(&self, bytes: &[u8], export: &'static str) -> Option<Vec<u8>> {
-        let limits = crate::guest_limits(if export == "decode_gif" {
-            128 << 20
-        } else {
-            64 << 20
-        });
+        let (memory_limit, fuel) = match export {
+            "decode_gif" => (128 << 20, GIF_FUEL),
+            "decode_thumbnail" => (160 << 20, THUMBNAIL_FUEL),
+            "decode_icns" => (64 << 20, ICNS_FUEL),
+            _ => (64 << 20, PE_FUEL),
+        };
+        let limits = crate::guest_limits(memory_limit);
         let mut store = Store::new(self.module.engine(), limits);
         store.limiter(|limits: &mut StoreLimits| limits);
-        let fuel = match export {
-            "decode_gif" => GIF_FUEL,
-            "decode_icns" => ICNS_FUEL,
-            _ => PE_FUEL,
-        };
         store.set_fuel(fuel).ok()?;
         let linker = Linker::new(self.module.engine());
         let instance = linker
@@ -60,6 +60,8 @@ impl Decoder {
                 return None;
             }
             8 + frames * (4 + RGBA_BYTES)
+        } else if export == "decode_thumbnail" {
+            THUMBNAIL_BYTES
         } else {
             RGBA_BYTES
         };
@@ -105,6 +107,16 @@ mod tests {
         let pixels = decoder.decode(&icon, "decode_icns").expect("1024 px ICNS");
         assert_eq!(pixels.len(), RGBA_BYTES);
         assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
+    }
+
+    #[test]
+    fn snapshots_decode_to_a_fixed_thumbnail_inside_the_guest() {
+        let png = include_bytes!("../../../src/assets/drill-macos.png");
+        let decoder = Decoder::new().unwrap();
+        let result = decoder.decode(png, "decode_thumbnail").unwrap();
+        assert_eq!(result.len(), THUMBNAIL_BYTES);
+        assert!(result.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
+        assert!(decoder.decode(&png[..100], "decode_thumbnail").is_none());
     }
 
     #[test]
