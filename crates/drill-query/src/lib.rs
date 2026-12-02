@@ -147,6 +147,19 @@ impl SearchQuery {
         Some(literal)
     }
 
+    /// Normalized text of a plain query, including any internal whitespace.
+    #[cfg(any(windows, test, feature = "windows-lookups"))]
+    pub fn plain_literal(&self) -> Option<&str> {
+        match &self.0 {
+            Matcher::Text {
+                filename,
+                tokens: Tokens::Plain(_),
+                ..
+            } => Some(filename),
+            _ => None,
+        }
+    }
+
     /// Whether a literal or fuzzy query exactly matches an application stem.
     pub fn exact_stem(&self, stem: &str) -> bool {
         matches!(&self.0, Matcher::Text {filename, ..} if !filename.is_empty() && filename.as_str() == normalized(stem))
@@ -213,8 +226,7 @@ pub fn matches(name: &str, query: &str) -> bool {
     SearchQuery::parse(query).classify(name).is_some()
 }
 
-/// Compare a requested Windows filename with the long name returned by the OS.
-#[cfg(any(windows, test, feature = "windows-lookups"))]
+/// Compare filenames using the same case and accent folding as a search query.
 pub fn equivalent_filenames(a: &str, b: &str) -> bool {
     normalized(a) == normalized(b)
 }
