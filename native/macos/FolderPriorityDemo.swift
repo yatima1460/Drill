@@ -56,7 +56,7 @@ struct FolderPriorityDemo {
         for path in paths.prefix(64) {
             let utf8 = path.utf8
             let components = utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
-            guard utf8.count <= 4096, !utf8.contains(0), !components.isEmpty,
+            guard utf8.count <= 4096, !utf8.contains(0), (1...32).contains(components.count),
                   components.allSatisfy({ !$0.isEmpty && !$0.elementsEqual(".".utf8) && !$0.elementsEqual("..".utf8) })
             else { continue }
             let bytes = Data(utf8)
