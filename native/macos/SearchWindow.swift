@@ -27,7 +27,7 @@ private struct SearchField: NSViewRepresentable {
 
     func updateNSView(_ field: NSSearchField, context: Context) {
         field.placeholderString = switch model.mode {
-        case .files: model.isSemanticDemo ? "Describe a file" : "Search files"
+        case .files: "Search files"
         case .apps: "Search apps"
         }
         if !field.stringValue.utf8.elementsEqual(model.query.utf8) {
@@ -140,7 +140,7 @@ func makeSearchWindow(model: SearchModel, defaults: UserDefaults = .standard, ac
     let window = MainSearchWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 470),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
-    window.title = model.isSemanticDemo ? "Drill – Local Semantic Demo" : "Drill"
+    window.title = model.isFolderPriorityDemo ? "Drill – Folder Priority Demo" : "Drill"
     window.stopSession = { model.stop() }
     window.isReleasedWhenClosed = false
     let view = SearchView(model: model, defaults: defaults).defaultAppStorage(defaults)

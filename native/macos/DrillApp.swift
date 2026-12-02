@@ -38,9 +38,9 @@ struct DrillApp {
         InterfacePreferences.migrateOnFirstLaunch()
         let app = NSApplication.shared
         let demo = root.flatMap { _ in
-            SemanticDemo(port: ProcessInfo.processInfo.environment["DRILL_SEMANTIC_DEMO_PORT"])
+            FolderPriorityDemo(port: ProcessInfo.processInfo.environment["DRILL_SEMANTIC_DEMO_PORT"])
         }
-        let delegate = DrillDelegate(root: root, semanticDemo: demo)
+        let delegate = DrillDelegate(root: root, folderPriorityDemo: demo)
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         withExtendedLifetime(delegate) { app.run() }
@@ -59,10 +59,10 @@ final class DrillDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private var panels: [String: NSWindow] = [:]
 
     init(root: URL?, defaults: UserDefaults = .standard, mcpPreferences: McpPreferences = .standard,
-         semanticDemo: SemanticDemo? = nil,
+         folderPriorityDemo: FolderPriorityDemo? = nil,
          accessibilityEnabled: Bool = false,
          present: @escaping @MainActor (NSWindow) -> Void = { $0.makeKeyAndOrderFront(nil) }) {
-        model = SearchModel(root: root, defaults: defaults, semanticDemo: semanticDemo)
+        model = SearchModel(root: root, defaults: defaults, folderPriorityDemo: folderPriorityDemo)
         self.defaults = defaults
         self.mcpPreferences = mcpPreferences
         self.accessibilityEnabled = accessibilityEnabled

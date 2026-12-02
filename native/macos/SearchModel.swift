@@ -168,8 +168,8 @@ final class SearchModel: ObservableObject {
     }
 
     private let root: URL?
-    private let semanticDemo: SemanticDemo?
-    var isSemanticDemo: Bool { semanticDemo != nil }
+    private let folderPriorityDemo: FolderPriorityDemo?
+    var isFolderPriorityDemo: Bool { folderPriorityDemo != nil }
     private let defaults: UserDefaults
     private var additionalRoots: [Data] = []
     private let discoveryCache = drill_discovery_cache_create()
@@ -181,18 +181,19 @@ final class SearchModel: ObservableObject {
     private var lookahead: SearchRow?
     private var handle: OpaquePointer?
     private var polling: Task<Void, Never>?
-    private var semanticRows: ArraySlice<SearchRow> = []
+    private var hintRequest: Task<Void, Never>?
+    private var folderHints = Data()
 
     init(root: URL? = nil, defaults: UserDefaults = .standard, pollBatchSize: UInt32 = 64, pageSize: UInt32 = 10_000,
-         semanticDemo: SemanticDemo? = nil,
+         folderPriorityDemo: FolderPriorityDemo? = nil,
          openURL: @escaping (URL) -> Void = { url in
              NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
                  if let error { DispatchQueue.main.async { NSApp.presentError(error) } }
              }
          }) {
         self.root = root
-        self.semanticDemo = root == nil ? nil : semanticDemo
-        _query = Published(wrappedValue: root != nil && semanticDemo != nil ? "March power bill" : "")
+        self.folderPriorityDemo = root == nil ? nil : folderPriorityDemo
+        _query = Published(wrappedValue: root != nil && folderPriorityDemo != nil ? "electricity statement" : "")
         self.defaults = defaults
         searchInsidePhotosLibraries = Self.savedBoolean(forKey: Self.searchInsidePhotosLibrariesKey, in: defaults) ?? false
         limitResults = Self.savedBoolean(forKey: Self.limitResultsKey, in: defaults) ?? true
@@ -214,6 +215,7 @@ final class SearchModel: ObservableObject {
     }
 
     deinit {
+        hintRequest?.cancel()
         polling?.cancel()
         drill_search_free(handle)
         drill_discovery_cache_free(discoveryCache)
@@ -280,10 +282,6 @@ final class SearchModel: ObservableObject {
 
     private func resumeIfPageHasRoom() {
         guard canContinue, pageRemaining > 0 else { return }
-        if !semanticRows.isEmpty {
-            appendSemanticPage()
-            return
-        }
         guard let handle, let lookahead else { return }
         self.lookahead = nil
         append([lookahead])
@@ -294,7 +292,7 @@ final class SearchModel: ObservableObject {
 
     func startBrowsingOnLaunch() {
         guard phase == .idle else { return }
-        replaceSearch(debounce: false)
+        replaceSearch(debounce: isFolderPriorityDemo)
     }
 
     private func replaceSearch(debounce: Bool = true) {
@@ -312,9 +310,14 @@ final class SearchModel: ObservableObject {
             return
         }
         phase = .searching
-        if let root, let semanticDemo, mode == .files, SemanticDemo.usesSemanticSearch(for: query) {
-            scheduleSemanticSearch(semanticDemo, in: root, debounce: debounce)
-            return
+        if debounce, let folderPriorityDemo, mode == .files, FolderPriorityDemo.acceptsQuery(for: query) {
+            let query = self.query
+            // Give the relay the existing debounce window. The scan starts on
+            // time even if the request has failed or is still in flight.
+            hintRequest = Task { @MainActor [weak self] in
+                guard let paths = try? await folderPriorityDemo.requestHints(query), !Task.isCancelled else { return }
+                self?.folderHints = FolderPriorityDemo.encodeHints(paths)
+            }
         }
         // The bridge starts workers without waiting for query parsing or filesystem I/O.
         if !debounce { start() }
@@ -327,40 +330,9 @@ final class SearchModel: ObservableObject {
         drill_search_free(handle)
         handle = nil
         lookahead = nil
-        semanticRows = []
-    }
-
-    private func scheduleSemanticSearch(_ demo: SemanticDemo, in root: URL, debounce: Bool) {
-        let query = self.query
-        polling = Task { @MainActor [weak self] in
-            do {
-                if debounce { try await Task.sleep(nanoseconds: 250_000_000) }
-                let paths = try await demo.search(query)
-                try Task.checkCancellation()
-                let matches = try await SemanticDemo.rows(for: paths, in: root)
-                guard !Task.isCancelled, let self else { return }
-                self.polling = nil
-                self.semanticRows = matches[...]
-                self.appendSemanticPage()
-            } catch {
-                guard !Task.isCancelled, let self else { return }
-                self.polling = nil
-                self.validationMessage = "The local semantic search is unavailable."
-                self.phase = .invalid
-            }
-        }
-    }
-
-    private func appendSemanticPage() {
-        let page = Array(semanticRows.prefix(pageRemaining))
-        semanticRows.removeFirst(page.count)
-        if semanticRows.isEmpty {
-            semanticRows = []
-            phase = .finished
-        } else {
-            phase = .paused
-        }
-        append(page)
+        hintRequest?.cancel()
+        hintRequest = nil
+        folderHints = Data()
     }
 
     // Rust limits each poll to one small batch. Give the main actor a turn for
@@ -401,6 +373,11 @@ final class SearchModel: ObservableObject {
     }
 
     private func start() {
+        let requestedHints = hintRequest != nil
+        hintRequest?.cancel()
+        hintRequest = nil
+        let hints = folderHints
+        folderHints = Data()
         let apps = mode == .apps
         let cache = apps ? nil : discoveryCache
         let searchInsidePhotosLibraries = self.searchInsidePhotosLibraries
@@ -409,8 +386,16 @@ final class SearchModel: ObservableObject {
             let paths = buffer.bindMemory(to: UInt8.self)
             return query.withCString { text in
                 func begin(_ base: UnsafePointer<UInt8>?, _ count: Int) -> OpaquePointer? {
-                    drill_search_start_with_options(text, apps, base, count, paths.baseAddress,
-                                                    paths.count, cache, searchInsidePhotosLibraries)
+                    guard !hints.isEmpty else {
+                        return drill_search_start_with_options(text, apps, base, count, paths.baseAddress,
+                                                               paths.count, cache, searchInsidePhotosLibraries)
+                    }
+                    return hints.withUnsafeBytes { buffer in
+                        let priority = buffer.bindMemory(to: UInt8.self)
+                        return drill_search_start_with_folder_hints(text, apps, base, count, paths.baseAddress,
+                                                                   paths.count, cache, searchInsidePhotosLibraries,
+                                                                   priority.baseAddress, priority.count)
+                    }
                 }
                 guard let root else { return begin(nil, 0) }
                 return root.withUnsafeFileSystemRepresentation { path in
@@ -423,6 +408,11 @@ final class SearchModel: ObservableObject {
         if handle == nil {
             validationMessage = "Could not start the search."
             phase = .invalid
+        } else if requestedHints {
+            let count = hints.reduce(into: 0) { count, byte in
+                if byte == 0 { count += 1 }
+            }
+            FileHandle.standardError.write(Data("Folder Priority Demo sent \(count) folder hints to Drill.\n".utf8))
         }
     }
 
