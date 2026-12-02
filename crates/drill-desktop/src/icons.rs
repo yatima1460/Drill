@@ -241,6 +241,18 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    fn attach_worker(
+        cache: &mut ArtworkCache,
+    ) -> (mpsc::Receiver<Request>, mpsc::SyncSender<Response>) {
+        let (requests, jobs) = mpsc::sync_channel(1);
+        let (completed, responses) = mpsc::sync_channel(1);
+        cache.worker = OnceCell::from(Some(Worker {
+            requests,
+            responses,
+        }));
+        (jobs, completed)
+    }
+
     #[test]
     fn ignores_unrelated_extensions_and_disabled_formats() {
         let mut icons = Artwork::new();
@@ -314,13 +326,8 @@ mod tests {
 
     #[test]
     fn stale_completion_cannot_overwrite_reissued_request() {
-        let (requests, jobs) = mpsc::sync_channel(1);
-        let (completed, responses) = mpsc::sync_channel(1);
         let mut icons = Artwork::new();
-        icons.embedded.worker = OnceCell::from(Some(Worker {
-            requests,
-            responses,
-        }));
+        let (jobs, completed) = attach_worker(&mut icons.embedded);
         let path = Path::new("program.exe");
         icons.embedded_icon(path, false, true, true);
         icons.embedded_icon(Path::new("other.exe"), false, true, true);
@@ -364,13 +371,8 @@ mod tests {
 
     #[test]
     fn thumbnail_work_is_independent_of_embedded_settings_and_cancels_on_clear() {
-        let (requests, jobs) = mpsc::sync_channel(1);
-        let (completed, responses) = mpsc::sync_channel(1);
         let mut artwork = Artwork::new();
-        artwork.thumbnails.worker = OnceCell::from(Some(Worker {
-            requests,
-            responses,
-        }));
+        let (jobs, completed) = attach_worker(&mut artwork.thumbnails);
         let path = Path::new("photo.PNG");
         assert!(matches!(
             artwork.thumbnail(path, false),
@@ -421,15 +423,10 @@ mod tests {
 
     #[test]
     fn thumbnail_cache_bounds_pixels_and_evicts_oldest_entry() {
-        let (requests, jobs) = mpsc::sync_channel(1);
-        let (completed, responses) = mpsc::sync_channel(1);
         let mut artwork = Artwork::new();
-        artwork.thumbnails.worker = OnceCell::from(Some(Worker {
-            requests,
-            responses,
-        }));
+        let (jobs, completed) = attach_worker(&mut artwork.thumbnails);
         for index in 0..=CACHE_SIZE {
-            let path = PathBuf::from(format!("{index}.jpg"));
+            let path = PathBuf::from(format!("{index}.png"));
             assert!(matches!(
                 artwork.thumbnail(&path, false),
                 IconResult::Pending
@@ -444,11 +441,11 @@ mod tests {
         }
         assert_eq!(artwork.thumbnails.cache.len(), CACHE_SIZE);
         assert!(matches!(
-            artwork.thumbnail(Path::new("0.jpg"), false),
+            artwork.thumbnail(Path::new("0.png"), false),
             IconResult::Pending
         ));
         assert!(matches!(
-            artwork.thumbnail(Path::new("1.jpg"), false),
+            artwork.thumbnail(Path::new("1.png"), false),
             IconResult::Ready(_)
         ));
         assert!(artwork.embedded.worker.get().is_none());

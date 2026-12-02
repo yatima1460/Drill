@@ -18,7 +18,7 @@ mod test_directory;
 mod tests;
 mod tree;
 
-use icons::IconResult;
+use icons::{Artwork, IconResult};
 use model::Model;
 use rows::Column;
 use std::ffi::{c_char, c_int, c_uint, CStr};
@@ -225,36 +225,46 @@ unsafe extern "C" fn drill_embedded_icon(
     appimage: bool,
     rgba: *mut u8,
 ) -> c_int {
-    let Some(row) = model.rows.get(id) else {
-        return -1;
-    };
-    if rgba.is_null() {
-        return -1;
+    // SAFETY: the C caller supplies this fixed-size writable buffer or null.
+    unsafe {
+        request_artwork(
+            model,
+            id,
+            rgba,
+            drill_icons::RGBA_BYTES,
+            |artwork, entry| artwork.embedded_icon(&entry.path, entry.is_dir, exe, appimage),
+        )
     }
-    let entry = &row.hit.entry;
-    let result = model
-        .artwork
-        .embedded_icon(&entry.path, entry.is_dir, exe, appimage);
-    // SAFETY: the C caller supplies this fixed-size writable buffer.
-    unsafe { write_artwork(result, rgba, drill_icons::RGBA_BYTES) }
 }
 
 #[no_mangle]
 unsafe extern "C" fn drill_thumbnail(model: &mut Model, id: u64, rgba: *mut u8) -> c_int {
+    // SAFETY: the C caller supplies this fixed-size writable buffer or null.
+    unsafe {
+        request_artwork(
+            model,
+            id,
+            rgba,
+            drill_icons::THUMBNAIL_BYTES,
+            |artwork, entry| artwork.thumbnail(&entry.path, entry.is_dir),
+        )
+    }
+}
+
+unsafe fn request_artwork(
+    model: &mut Model,
+    id: u64,
+    rgba: *mut u8,
+    size: usize,
+    request: impl for<'a> FnOnce(&'a mut Artwork, &drill_core::Entry) -> IconResult<'a>,
+) -> c_int {
     let Some(row) = model.rows.get(id) else {
         return -1;
     };
     if rgba.is_null() {
         return -1;
     }
-    let entry = &row.hit.entry;
-    let result = model.artwork.thumbnail(&entry.path, entry.is_dir);
-    // SAFETY: the C caller supplies this fixed-size writable buffer.
-    unsafe { write_artwork(result, rgba, drill_icons::THUMBNAIL_BYTES) }
-}
-
-unsafe fn write_artwork(result: IconResult<'_>, rgba: *mut u8, size: usize) -> c_int {
-    match result {
+    match request(&mut model.artwork, &row.hit.entry) {
         IconResult::Ready(bytes) if bytes.len() == size => {
             // SAFETY: the caller provides the fixed-size output buffer defined
             // by the header; the source is a disjoint, verified RGBA image.

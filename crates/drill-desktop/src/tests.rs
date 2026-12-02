@@ -48,10 +48,11 @@ fn native_rows_request_photo_thumbnails_through_the_artwork_revision() {
         \0\0\0\rIDATx\x9cc\x90\xaf\xff\xff\x1f\0\x04\xfb\x02\x9d4\xd3a\xe6\0\0\0\0IEND\xaeB\x60\x82";
     let root = test_directory::private_temp_dir();
     fs::write(root.path().join("photo.PNG"), PNG).unwrap();
-    fs::write(root.path().join("broken.JpEg"), b"broken JPEG").unwrap();
+    fs::write(root.path().join("broken.pNg"), b"broken PNG").unwrap();
     fs::write(root.path().join("photo.png.txt"), PNG).unwrap();
-    fs::create_dir(root.path().join("folder.jpg")).unwrap();
-    let mut model = Model::new(Some(root.path().to_owned()));
+    fs::create_dir(root.path().join("folder.png")).unwrap();
+    // The local thumbnail reader verifies every parent without following links.
+    let mut model = Model::new(Some(root.path().canonicalize().unwrap()));
     assert_eq!(settled(&mut model).count, 4);
     let id = |filename| {
         let index = (0..model.rows.len())
@@ -60,9 +61,9 @@ fn native_rows_request_photo_thumbnails_through_the_artwork_revision() {
         drill_row_id(&model, index)
     };
     let photo = id("photo.PNG");
-    let broken = id("broken.JpEg");
+    let broken = id("broken.pNg");
     let text = id("photo.png.txt");
-    let folder = id("folder.jpg");
+    let folder = id("folder.png");
     assert!(native_row(&model, photo).image_thumbnail);
     assert!(native_row(&model, broken).image_thumbnail);
     assert!(!native_row(&model, text).image_thumbnail);
@@ -77,10 +78,8 @@ fn native_rows_request_photo_thumbnails_through_the_artwork_revision() {
     assert_eq!(request(&mut model, folder), -1);
     assert_eq!(request(&mut model, text), -1);
     // SAFETY: null is supported and the call returns the fallback status.
-    assert_eq!(
-        unsafe { drill_thumbnail(&mut model, photo, std::ptr::null_mut()) },
-        -1
-    );
+    let null_status = unsafe { drill_thumbnail(&mut model, photo, std::ptr::null_mut()) };
+    assert_eq!(null_status, -1);
     assert_eq!(request(&mut model, photo), 0);
     assert_eq!(request(&mut model, broken), 0);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -88,6 +87,8 @@ fn native_rows_request_photo_thumbnails_through_the_artwork_revision() {
         let state = drill_tick(&mut model);
         let photo_status = request(&mut model, photo);
         let broken_status = request(&mut model, broken);
+        assert_ne!(photo_status, -1, "valid thumbnail fell back");
+        assert_ne!(broken_status, 1, "corrupt thumbnail decoded");
         if photo_status == 1 && broken_status == -1 {
             assert_ne!(state.icon_revision, revision);
             break;
@@ -101,27 +102,21 @@ fn native_rows_request_photo_thumbnails_through_the_artwork_revision() {
 
     let pixels = &output[1..=drill_icons::THUMBNAIL_BYTES];
     assert_eq!(pixels.len(), 96 * 96 * 4);
-    assert!(pixels
-        .chunks_exact(4)
-        .any(|pixel| pixel == [31, 127, 255, 255]));
+    assert!(pixels.as_chunks::<4>().0.contains(&[31, 127, 255, 255]));
     assert_eq!(output[0], 171);
     assert_eq!(*output.last().unwrap(), 171);
     output.fill(171);
     // SAFETY: output is large enough for a fixed-size thumbnail.
-    assert_eq!(
-        unsafe { drill_thumbnail(&mut model, broken, output.as_mut_ptr()) },
-        -1
-    );
+    let broken_status = unsafe { drill_thumbnail(&mut model, broken, output.as_mut_ptr()) };
+    assert_eq!(broken_status, -1);
     assert!(output.iter().all(|&byte| byte == 171));
 
     start(&mut model, "glob:photo.PNG", false);
     assert_eq!(settled(&mut model).count, 1);
     assert_ne!(drill_row_id(&model, 0), photo);
     // SAFETY: output is large enough for a fixed-size thumbnail.
-    assert_eq!(
-        unsafe { drill_thumbnail(&mut model, photo, output.as_mut_ptr()) },
-        -1
-    );
+    let stale_status = unsafe { drill_thumbnail(&mut model, photo, output.as_mut_ptr()) };
+    assert_eq!(stale_status, -1);
 }
 
 #[test]
