@@ -315,7 +315,9 @@ final class SearchModel: ObservableObject {
             // Give the relay the existing debounce window. The scan starts on
             // time even if the request has failed or is still in flight.
             hintRequest = Task { @MainActor [weak self] in
-                guard let paths = try? await folderPriorityDemo.requestHints(query), !Task.isCancelled else { return }
+                guard !Task.isCancelled,
+                      let paths = try? await folderPriorityDemo.requestHints(query),
+                      !Task.isCancelled else { return }
                 self?.folderHints = FolderPriorityDemo.encodeHints(paths)
             }
         }

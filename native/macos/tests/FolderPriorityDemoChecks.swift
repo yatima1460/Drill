@@ -39,7 +39,7 @@ func checkFolderPriorityDemo() throws {
             return paths
         }
         if query == "Account" { throw URLError(.cannotConnectToHost) }
-        return hints + ["Utility Invoice.txt"]
+        return hints + ["Bills Ü/Utility Invoice.txt"]
     }
     defer { pending?.resume(returning: []) }
 
