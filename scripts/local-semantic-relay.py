@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Serve local semantic search for Drill's synthetic filename fixture."""
+"""Rank directories in Drill's synthetic demo fixture with local embeddings."""
 
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import runpy
 import signal
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -47,7 +47,7 @@ class SearchHandler(BaseHTTPRequestHandler):
             return
         self.reply(200, paths)
         if paths:
-            print(f"Semantic top result: {paths[0]}", flush=True)
+            print(f"Semantic top folder: {paths[0]}", flush=True)
 
     def reply(self, status, value):
         body = json.dumps(value).encode("utf-8")
@@ -76,23 +76,46 @@ def publish_port(path, port):
             staging.unlink(missing_ok=True)
 
 
+def fixture_files():
+    paths = BENCH["load_corpus"](BENCH["DEFAULT_INPUTS"] / "corpus.txt")
+    paths.remove("Personal/Home/Electricity_Statement_2026-03.pdf")
+    paths.add("Personal/Home/Electricity Statements/Electricity_Statement_2026-03.pdf")
+    paths.add("Personal/Archive/Electricity_Statement_2021-03.pdf")
+    return sorted(paths)
+
+
+def build_folder_index(port, paths):
+    folders = sorted({folder for path in paths for folder in PurePosixPath(path).parents
+                      if folder.parts})
+    index = {}
+    for offset in range(0, len(folders), BATCH_SIZE):
+        batch = folders[offset:offset + BATCH_SIZE]
+        texts = [" / ".join(part.replace("_", " ").replace("-", " ") for part in folder.parts)
+                 for folder in batch]
+        vectors = BENCH["encode"](port, "search_document: ", texts)
+        index.update(zip(map(str, batch), vectors))
+    return index
+
+
+def rank_folders(port, query, index):
+    vector, = BENCH["encode"](port, "search_query: ", [query])
+    candidates = BENCH["semantic_candidates"](vector, index, limit=RESULT_LIMIT)
+    return [path for path, _ in candidates]
+
+
 def serve(workspace, server, model):
     port_file = workspace / "port"
     if port_file.exists() or port_file.is_symlink():
         raise FileExistsError(port_file)
-    paths = sorted(BENCH["load_corpus"](BENCH["DEFAULT_INPUTS"] / "corpus.txt"))
+    paths = fixture_files()
     BENCH["materialize"](workspace / "files", paths)
 
     with TemporaryDirectory(prefix="drill-semantic-model-") as temporary:
         with BENCH["start_server"](server, model, Path(temporary) / "server.log") as (port, _, _):
-            index = BENCH["build_index"](port, paths, BATCH_SIZE)
-
-            def search(query):
-                vector, = BENCH["encode"](port, "search_query: ", [query])
-                return [path for path, _ in BENCH["semantic_candidates"](vector, index, limit=RESULT_LIMIT)]
+            index = build_folder_index(port, paths)
 
             with ThreadingHTTPServer(("127.0.0.1", 0), SearchHandler) as relay:
-                relay.search = search
+                relay.search = lambda query: rank_folders(port, query, index)
                 try:
                     publish_port(port_file, relay.server_port)
                     relay.serve_forever()
