@@ -1,0 +1,43 @@
+split	group	query	expected
+dev	exact	Atlas_Q4_2025_Budget.xlsx	Work/Atlas/Finance/Atlas_Q4_2025_Budget.xlsx
+dev	exact	MER-4817_customer_refund_receipt.pdf	Work/Meridian/Support/MER-4817_customer_refund_receipt.pdf
+dev	exact	Mutual_NDA_Acorn_signed.pdf	Work/Meridian/Legal/Mutual_NDA_Acorn_signed.pdf
+dev	partial	Q1_2026_Fore	Work/Atlas/Finance/Atlas_Q1_2026_Forecast.xlsx
+dev	partial	cafe menu layout	Work/Atlas/Design/Café Menu Layout.indd
+dev	partial	add session expiry	Work/Meridian/Engineering/migration-0043-add-session-expiry.sql
+dev	typo	accesibility audti	Work/Atlas/Design/Accessibility_Audit_Notes.md
+dev	typo	evacutaion map	Work/Juniper/Facilities/Building_Evacuation_Map.pdf
+dev	typo	vaccinaton recrod	Personal/Health/Vaccination_Record.pdf
+dev	paraphrase	things to do when a new employee starts	Work/Atlas/Operations/New_Hire_Onboarding_Checklist.pdf
+dev	paraphrase	how often old copies of the database are deleted	Work/Meridian/Engineering/Database_Backup_Retention.md
+dev	paraphrase	where I'm staying overnight in Kyoto	Personal/Travel/Kyoto_Hotel_Reservation.pdf
+dev	paraphrase	the document for getting a new pair of glasses	Personal/Health/Eyeglass_Prescription_2025.pdf
+dev	paraphrase	my university grades	Personal/Education/Computer_Science_Transcript.pdf
+dev	paraphrase	instructions for operating the clothes washer	Personal/Home/Washing_Machine_User_Manual.pdf
+dev	explicit	fuzzy:sordough startre feedng	Personal/Kitchen/Sourdough_Starter_Feeding_Schedule.md
+dev	explicit	glob:Project-Handbook-v?.pdf	Work/Atlas/Operations/Project-Handbook-v2.pdf|Work/Atlas/Operations/Project-Handbook-v3.pdf
+dev	explicit	regex:^IMG_0421\.(xmp|jpg)$	Personal/Photos/Trieste/IMG_0421.xmp|Personal/Photos/Ljubljana/IMG_0421.jpg
+dev	no_answer	MER-4818_customer_refund_receipt.pdf	
+dev	no_answer	August dog grooming appointment	
+dev	no_answer	official school transcript for a chemistry degree	
+holdout	exact	PO-02694-Elevator-Inspection.pdf	Work/Juniper/Procurement/PO-02694-Elevator-Inspection.pdf
+holdout	exact	Boarding_Pass_OS174_2026-05-04.pkpass	Personal/Travel/Boarding_Pass_OS174_2026-05-04.pkpass
+holdout	exact	Apartment_Lease_Renewal_2026.pdf	Personal/Home/Apartment_Lease_Renewal_2026.pdf
+holdout	partial	replacement policy	Work/Meridian/Support/Warranty_Replacement_Policy.pdf
+holdout	partial	Homepage_Wire	Work/Atlas/Design/Atlas_Homepage_Wireframes.fig
+holdout	partial	Metrics.json	Work/Meridian/Engineering/Service_Health_Metrics.json
+holdout	typo	dentla treatmnt estimte	Personal/Health/Dental_Treatment_Estimate.xlsx
+holdout	typo	publi meetng transcrpt	Work/Juniper/Communications/Public_Meeting_Transcript_2025-11-06.txt
+holdout	typo	vendro questonnaire	Work/Meridian/Legal/Vendor_Security_Questionnaire.xlsx
+holdout	paraphrase	who's on duty at the help desk	Work/Meridian/Support/Contact_Center_Shift_Roster.xlsx
+holdout	paraphrase	undo the switch to a new database schema	Work/Meridian/Engineering/Database_Migration_Rollback.md
+holdout	paraphrase	refresh the website's HTTPS credentials	Work/Meridian/Engineering/Runbook_TLS_Certificate_Renewal.md
+holdout	paraphrase	March power bill	Personal/Home/Electricity_Statement_2026-03.pdf
+holdout	paraphrase	what the board decided on April 18	Personal/Community/Board_Meeting_Minutes_2026-04-18.pdf|Personal/Community/Board_Meeting_Minutes_2026-04-18.docx
+holdout	paraphrase	form to sign up as an unpaid helper	Personal/Community/Volunteer_Application_Form.pdf
+holdout	explicit	fuzzy:schngen vsa aplicaton	Personal/Travel/Schengen_Visa_Application.pdf
+holdout	explicit	glob:**/Trieste/IMG_042?.heic	Personal/Photos/Trieste/IMG_0421.heic|Personal/Photos/Trieste/IMG_0422.heic
+holdout	explicit	regex:^Press_Release_Riverfront_Opening\.(docx|pdf)$	Work/Juniper/Communications/Press_Release_Riverfront_Opening.docx|Work/Juniper/Communications/Press_Release_Riverfront_Opening.pdf
+holdout	no_answer	Boarding_Pass_OS174_2026-05-14.pkpass	
+holdout	no_answer	renewal papers for my driving permit	
+holdout	no_answer	February 2026 water bill	
