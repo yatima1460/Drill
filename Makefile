@@ -47,6 +47,7 @@ start-swift: build-swift-ui ## Open the native macOS app
 	open "target/swift-ui/Drill.app"
 
 test-swift-ui: ## Exercise SwiftUI in private native macOS windows
+	python3 native/macos/tests/about_bundle.py
 	python3 scripts/build-swift-ui.py --test
 
 start_wine: ## Build the Windows version and run it with Wine

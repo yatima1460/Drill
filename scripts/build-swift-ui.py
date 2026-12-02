@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -45,7 +46,26 @@ def build_rust(cargo, cargo_target, jobs, timings, env):
                      "fresh_units": sum(row["fresh"] for row in artifacts)}
 
 
-def stage_bundle(app, executable, version):
+def build_credits(root, env):
+    release = env.get("DRILL_RELEASE_NUMBER", "")
+    commit = env.get("DRILL_RELEASE_COMMIT", "")
+    commit_pattern = r"[0-9a-f]{40}"
+    if release or commit:
+        if not re.fullmatch(r"[1-9][0-9]*", release) or not re.fullmatch(commit_pattern, commit):
+            raise ValueError("expected a positive DRILL_RELEASE_NUMBER and a full DRILL_RELEASE_COMMIT")
+    elif (root / ".git").exists():
+        revision = subprocess.run(["git", "-C", root, "rev-parse", "--verify", "HEAD"],
+                                  capture_output=True, text=True, check=False)
+        if revision.returncode == 0 and re.fullmatch(commit_pattern, revision.stdout.strip()):
+            commit = revision.stdout.strip()
+
+    release_line = f"Release {release}" if release else "Development build"
+    commit_line = f"Commit {commit}" if commit else "Commit unavailable"
+    return (r"{\rtf1\ansi{\fonttbl{\f0\fswiss Helvetica;}{\f1\fmodern Menlo;}}"
+            rf"\qc\f0\fs22 {release_line}\par\f1\fs18 {commit_line}\par" "}" "\n")
+
+
+def stage_bundle(app, executable, version, credits):
     contents = app / "Contents"
     binaries, resources = contents / "MacOS", contents / "Resources"
     binaries.mkdir(parents=True, exist_ok=True)
@@ -53,6 +73,8 @@ def stage_bundle(app, executable, version):
     shutil.copy2(executable, binaries / executable.name)
     shutil.copy2(ROOT / "src/assets/drill-macos.icns", resources / "Drill.icns")
     shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
+    # AppKit reads Credits.rtf when presenting the standard About panel.
+    (resources / "Credits.rtf").write_text(credits, encoding="ascii")
     info = {
         "CFBundleExecutable": executable.name, "CFBundleIdentifier": "software.drill",
         "CFBundlePackageType": "APPL", "CFBundleName": "Drill", "CFBundleDisplayName": "Drill",
@@ -69,13 +91,13 @@ def stage_bundle(app, executable, version):
     subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
 
 
-def bundle(out, executable, version):
+def bundle(out, executable, version, credits):
     # Build and sign new files before publishing so a running app keeps its mapped executable.
     installed = out / "Drill.app"
     with tempfile.TemporaryDirectory(dir=out, prefix="swift-bundle-") as temporary:
         stage = Path(temporary) / installed.name
         previous = Path(temporary) / "previous.app"
-        stage_bundle(stage, executable, version)
+        stage_bundle(stage, executable, version, credits)
         if installed.exists():
             installed.rename(previous)
         try:
@@ -111,6 +133,8 @@ def main():
 
 
 def build(args, cargo, out):
+    if not args.test:
+        credits = build_credits(ROOT, os.environ)
     cache = (args.module_cache or out / "sdk-modules").resolve()
     cache.mkdir(parents=True, exist_ok=True)
     sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
@@ -155,7 +179,7 @@ def build(args, cargo, out):
         metadata = subprocess.check_output([cargo, "metadata", "--locked", "--no-deps",
                                             "--format-version", "1"], cwd=ROOT, env=env, text=True)
         version, = (p["version"] for p in json.loads(metadata)["packages"] if p["name"] == "drill")
-        app = bundle(out, executable, version)
+        app = bundle(out, executable, version, credits)
         stats["assemble_seconds"] = time.perf_counter() - start
         (out / "build-stats.json").write_text(json.dumps(stats, indent=2) + "\n")
         print(app)

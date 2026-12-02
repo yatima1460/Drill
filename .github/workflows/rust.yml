@@ -397,7 +397,13 @@ jobs:
       - name: Drive the native macOS window
         run: make test-swift-ui
       - name: Build and verify the macOS app and installer
+        env:
+          DRILL_RELEASE_NUMBER: ${{ needs.platforms.outputs.release == 'true' && github.run_number || '' }}
+          DRILL_RELEASE_COMMIT: ${{ needs.platforms.outputs.release == 'true' && github.sha || '' }}
         run: |
+          if [[ -n "$DRILL_RELEASE_NUMBER" ]]; then
+            test "$(git rev-parse --verify HEAD)" = "$DRILL_RELEASE_COMMIT"
+          fi
           make package-macos
           version=$(cargo metadata --locked --no-deps --format-version=1 | jq -er '.packages[] | select(.name == "drill") | .version')
           test "$(target/swift-ui/Drill.app/Contents/MacOS/Drill --version)" = "Drill $version"
