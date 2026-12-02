@@ -35,6 +35,8 @@ The [PE and ICNS decoder](tools/exe-icon-wasm) receives a size-limited copy of o
 
 ## Validation
 
+**Every new feature and every new function must have automated tests that verify its behavior.**
+
 Run the least expensive checks that exercise the changed behavior, followed by the required CI checks. The [Makefile](Makefile) defines the commands.
 
 | Change | Relevant check |
