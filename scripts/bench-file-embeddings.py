@@ -71,11 +71,16 @@ def fixture_path(value):
     return value
 
 
-def load_inputs(corpus_path, queries_path):
+def load_corpus(corpus_path):
     entries = [fixture_path(line) for line in corpus_path.read_text(encoding="utf-8").splitlines() if line]
     corpus = set(entries)
     if not corpus or len(entries) != len(corpus):
         raise ValueError("corpus must contain unique files")
+    return corpus
+
+
+def load_inputs(corpus_path, queries_path):
+    corpus = load_corpus(corpus_path)
     with queries_path.open(encoding="utf-8", newline="") as source:
         rows = list(csv.reader(source, delimiter="\t", strict=True))
     if not rows or rows[0] != ["split", "group", "query", "expected"]:
@@ -219,6 +224,15 @@ def encode(port, prefix, texts):
     return [normalize(row["embedding"]) for row in rows]
 
 
+def build_index(port, paths, batch_size):
+    index = {}
+    for offset in range(0, len(paths), batch_size):
+        batch = paths[offset:offset + batch_size]
+        vectors = encode(port, "search_document: ", [PurePosixPath(path).name for path in batch])
+        index.update(zip(batch, vectors))
+    return index
+
+
 def rss_bytes(pid):
     # ps reports KiB on macOS and Linux. It samples host process residency.
     result = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True,
@@ -235,9 +249,9 @@ def rerank(paths, vector, index):
     return sorted(paths, key=lambda path: -values.get(path, float("-inf")))
 
 
-def semantic_candidates(vector, index, excluded=frozenset()):
+def semantic_candidates(vector, index, excluded=frozenset(), *, limit=RESULT_LIMIT):
     candidates = scores(vector, (path for path in index if path not in excluded), index)
-    return sorted(candidates, key=lambda pair: (-pair[1], pair[0]))[:RESULT_LIMIT]
+    return sorted(candidates, key=lambda pair: (-pair[1], pair[0]))[:limit]
 
 
 def apply_threshold(candidates, threshold):
@@ -395,11 +409,7 @@ def run_benchmark(args):
         with start_server(args.server, args.model, work / "server.log") as (port, pid, cold_ns):
             healthy_rss = rss_bytes(pid)
             started = perf_counter_ns()
-            index = {}
-            for offset in range(0, len(paths), args.batch_size):
-                batch = paths[offset:offset + args.batch_size]
-                vectors = encode(port, "search_document: ", [PurePosixPath(path).name for path in batch])
-                index.update(zip(batch, vectors))
+            index = build_index(port, paths, args.batch_size)
             indexing_ns = perf_counter_ns() - started
             indexed_rss = rss_bytes(pid)
             dev_order = [i for i, query in enumerate(queries) if query.split == "dev"]
