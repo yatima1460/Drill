@@ -99,6 +99,10 @@ impl Row {
                 &self.hit.entry.path,
                 self.hit.entry.is_dir,
             ) == Some(drill_icons::EmbeddedIcon::AppBundle),
+            image_thumbnail: drill_icons::supports_thumbnail(
+                &self.hit.entry.path,
+                self.hit.entry.is_dir,
+            ),
             desktop_id: self
                 .hit
                 .desktop_id

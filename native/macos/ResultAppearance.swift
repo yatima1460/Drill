@@ -86,10 +86,11 @@ struct ResultPresentation {
 struct ResultArtwork: View {
     let row: SearchRow?
     let defaults: UserDefaults
+    var size: ResultArtworkSize = .compact
 
     var body: some View {
         if let row {
-            ResultIcon(row: row).id(row.path).defaultAppStorage(defaults)
+            ResultIcon(row: row, size: size).id(row.path).defaultAppStorage(defaults)
         } else {
             Image(systemName: "folder").foregroundStyle(.secondary).accessibilityHidden(true)
         }

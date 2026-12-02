@@ -12,6 +12,7 @@ DrillGtkActions *drill_gtk_actions_new(GtkWindow *window, GtkWidget *search_entr
                                       void (*view_changed)(void *, DrillGtkViewMode),
                                       void (*display_changed)(void *), void *context);
 void drill_gtk_actions_set_view(DrillGtkActions *actions, GtkWidget *view);
+void drill_gtk_actions_grid_visible(DrillGtkActions *actions, guint visible);
 gboolean drill_gtk_actions_highlight_matches(const DrillGtkActions *actions);
 gboolean drill_gtk_actions_monospaced_metadata(const DrillGtkActions *actions);
 void drill_gtk_actions_free(DrillGtkActions *actions);
@@ -22,6 +23,6 @@ void drill_gtk_actions_open(DrillGtkActions *actions, const DrillRow *row);
 void drill_gtk_actions_popup(DrillGtkActions *actions, const DrillRow *row, GdkEvent *event);
 /* Caller owns the returned reference, if any. */
 GdkPixbuf *drill_gtk_row_icon(DrillGtkActions *actions, DrillModel *model,
-                             uint64_t id, const DrillRow *row);
+                             uint64_t id, const DrillRow *row, gboolean large);
 
 #endif

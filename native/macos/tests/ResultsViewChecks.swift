@@ -81,17 +81,27 @@ func exerciseResultViews() throws {
             && label(table, 0)?.stringValue == "Café" && emphasized(label(table, 0), at: 0)
     }
     guard let list = table(), window.makeFirstResponder(list) else { throw WindowFailure("Could not focus List") }
+    let compactArtwork = list.view(atColumn: 0, row: 0, makeIfNecessary: true)?
+        .subviews.first { !($0 is NSTextField) }
+    try require(compactArtwork?.fittingSize == NSSize(width: 32, height: 32),
+                "List should retain compact artwork")
 
     model.resultsView = .grid
     func grid() -> NSCollectionView? { descendant(of: NSCollectionView.self, in: window.contentView) }
     try driver.wait("Grid should retain focus and the selected filename") {
         guard let grid = grid() else { return false }
         let index = IndexPath(item: 0, section: 0)
-        guard let field = grid.item(at: index)?.textField, field.stringValue == "Café" else { return false }
+        guard let item = grid.item(at: index), let field = item.textField, field.stringValue == "Café",
+              let artwork = item.view.subviews.first(where: { $0 !== field }) else { return false }
+        item.view.layoutSubtreeIfNeeded()
         let paragraph = field.attributedStringValue.attribute(.paragraphStyle, at: 0, effectiveRange: nil)
             as? NSParagraphStyle
         return grid.numberOfItems(inSection: 0) == 4 && grid.selectionIndexPaths == [index]
             && emphasized(field, at: 0) && paragraph?.alignment == .center
+            && field.toolTip == nil
+            && item.view.frame.size == NSSize(width: 144, height: 152)
+            && artwork.frame.size == NSSize(width: 96, height: 96) && artwork.fittingSize == artwork.frame.size
+            && artwork.frame.midX == item.view.bounds.midX && !artwork.frame.intersects(field.frame)
             && window.firstResponder === grid
     }
     let sort = ResultSort(column: .name, ascending: false)
@@ -101,6 +111,17 @@ func exerciseResultViews() throws {
         guard let grid = grid(), let index = grid.selectionIndexPaths.first else { return false }
         return grid.numberOfItems(inSection: 0) == 5 && model.rows[index.item].path == app.path
     }
+    let originalSize = window.contentView?.bounds.size ?? .zero
+    for (width, sameRow) in [(640.0, true), (440.0, false)] {
+        window.setContentSize(NSSize(width: width, height: originalSize.height))
+        try driver.wait("Grid should reflow as the window resizes and retain the selection") {
+            guard let grid = grid(), let selection = grid.selectionIndexPaths.first,
+                  let first = grid.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)),
+                  let third = grid.layoutAttributesForItem(at: IndexPath(item: 2, section: 0)) else { return false }
+            return (first.frame.minY == third.frame.minY) == sameRow && model.rows[selection.item].path == app.path
+        }
+    }
+    window.setContentSize(originalSize)
     try driver.key("\r", code: 36)
     try require(opened == [app.url], "Return in Grid must open the original application path")
 
@@ -243,6 +264,18 @@ func exerciseResultViews() throws {
     model.query = "1080p"
     model.stop()
     model.append([longFile])
+    model.resultsView = .grid
+    let oneLineHeight = NSTextField(labelWithString: "Film").intrinsicContentSize.height
+    try driver.wait("Grid should wrap a centered highlighted filename while retaining its full text") {
+        guard let item = grid()?.item(at: IndexPath(item: 0, section: 0)), let field = item.textField,
+              field.stringValue == longFile.name else { return false }
+        item.view.layoutSubtreeIfNeeded()
+        return field.frame.height > oneLineHeight && field.frame.height <= 2 * oneLineHeight + 1
+            && emphasized(field, at: 5) && field.alignment == .center
+            && field.maximumNumberOfLines == 2 && field.lineBreakMode == .byWordWrapping
+            && field.cell?.truncatesLastVisibleLine == true
+            && field.toolTip == longFile.name && item.view.toolTip == longFile.displayPath
+    }
     model.resultsView = .table
     try driver.wait("A long filename should appear with its match highlighted") {
         guard let table = table(), table.numberOfColumns == 4 else { return false }
@@ -258,7 +291,6 @@ func exerciseResultViews() throws {
         return field
     }
     let narrowLabel = try resizeNameColumn(to: 110)
-    let oneLineHeight = NSTextField(labelWithString: "Film").intrinsicContentSize.height
     try require(narrowLabel.frame.width <= 65 && narrowLabel.frame.height <= oneLineHeight + 1,
                 "A narrow highlighted filename should occupy one line")
     let paragraph = narrowLabel.attributedStringValue.attribute(.paragraphStyle, at: 5, effectiveRange: nil)

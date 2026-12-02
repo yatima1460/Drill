@@ -13,6 +13,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "../src/adapters.h"
+#include "../src/window_icon_slots.h"
 
 static const char *stage = "startup";
 static bool use_msaa = true;
@@ -26,6 +27,7 @@ static const WCHAR *const files[] = {
 };
 static WCHAR paths[ARRAYSIZE(files)][MAX_PATH];
 static WCHAR tree_folders[2][MAX_PATH], tree_files[2][MAX_PATH];
+static WCHAR thumbnail_paths[4][MAX_PATH];
 
 static void fail(const char *message) {
     fprintf(stderr, "Native window test failed during %s: %s (Win32 error %lu)\n", stage, message, GetLastError());
@@ -87,6 +89,8 @@ static void clean_up(void) {
         if (*tree_files[i]) DeleteFileW(tree_files[i]);
         if (*tree_folders[i]) RemoveDirectoryW(tree_folders[i]);
     }
+    for (unsigned i = 0; i < ARRAYSIZE(thumbnail_paths); ++i)
+        if (*thumbnail_paths[i]) DeleteFileW(thumbnail_paths[i]);
     if (*root) RemoveDirectoryW(root);
 }
 
@@ -301,9 +305,21 @@ static void wait_for_focus(HWND expected) {
 }
 
 static void send_events(INPUT *events, UINT count) {
+    // User32 can briefly report no foreground window during activation.
+    // Retry an absent or stale handle, but fail immediately for another owner.
+    ULONGLONG deadline = GetTickCount64() + 1000;
+    HWND foreground;
     DWORD pid = 0;
-    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
-    REQUIRE(pid == app.dwProcessId);
+    do {
+        foreground = GetForegroundWindow();
+        if (foreground && GetWindowThreadProcessId(foreground, &pid)) break;
+        pid = 0;
+    } while (retry(deadline));
+    if (pid != app.dwProcessId) {
+        fprintf(stderr, "Foreground window %p belongs to process %lu; expected Drill process %lu\n",
+                (void *)foreground, pid, app.dwProcessId);
+        fail("foreground was unavailable to receive input");
+    }
     REQUIRE(SendInput(count, events, sizeof(INPUT)) == count);
 }
 
@@ -887,6 +903,216 @@ static void search_fixture(const WCHAR *query, int count) {
     selected(-1);
 }
 
+static RECT first_icon_rect(void) {
+    // LVM_GETITEMRECT is a private control message. Its rectangle belongs
+    // in the address space of the child process that owns the list view.
+    RECT rect = {LVIR_ICON, 0, 0, 0};
+    void *remote = VirtualAllocEx(app.hProcess, NULL, sizeof(rect), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    REQUIRE(remote);
+    REQUIRE(WriteProcessMemory(app.hProcess, remote, &rect, sizeof(rect), NULL));
+    REQUIRE(message(list, LVM_GETITEMRECT, 0, (LPARAM)remote));
+    REQUIRE(ReadProcessMemory(app.hProcess, remote, &rect, sizeof(rect), NULL));
+    REQUIRE(VirtualFreeEx(app.hProcess, remote, 0, MEM_RELEASE));
+    return rect;
+}
+
+static bool near_color(COLORREF pixel, COLORREF expected, int tolerance) {
+    return pixel != CLR_INVALID &&
+           abs(GetRValue(pixel) - GetRValue(expected)) <= tolerance &&
+           abs(GetGValue(pixel) - GetGValue(expected)) <= tolerance &&
+           abs(GetBValue(pixel) - GetBValue(expected)) <= tolerance;
+}
+
+static void expect_thumbnail_pixels(int logical_side, COLORREF left, COLORREF right,
+                                    bool portrait, bool half_alpha, int tolerance) {
+    RECT rect = first_icon_rect();
+    int width = rect.right - rect.left, height = rect.bottom - rect.top;
+    int side = MulDiv(logical_side, (int)GetDpiForWindow(list), 96);
+    if (width < side || height < side) {
+        fprintf(stderr, "Thumbnail bounds (%ld,%ld,%ld,%ld) are smaller than the %d-pixel artwork.\n",
+                rect.left, rect.top, rect.right, rect.bottom, side);
+        fail("thumbnail dimensions");
+    }
+    ULONGLONG deadline = GetTickCount64() + 12000;
+    unsigned stable = 0;
+    COLORREF center, before, after, above, below, background, translucent;
+    do {
+        HDC dc = GetDC(list);
+        REQUIRE(dc);
+        int x = rect.left + width / 2, y = rect.top + height / 2;
+        // Native ListView can include tile padding in LVIR_ICON. Place the
+        // probes relative to the artwork size inside that rectangle.
+        int offset = side / 3;
+        center = GetPixel(dc, x, y);
+        before = GetPixel(dc, x - offset, y);
+        after = GetPixel(dc, x + offset, y);
+        above = GetPixel(dc, x, y - offset);
+        below = GetPixel(dc, x, y + offset);
+        background = GetPixel(dc, x - offset, y - offset);
+        translucent = GetPixel(dc, x, y + side * 3 / 16);
+        ReleaseDC(list, dc);
+        bool alpha_matches = !half_alpha ||
+            (abs(2 * GetRValue(translucent) - GetRValue(left) - GetRValue(background)) <= 4 &&
+             abs(2 * GetGValue(translucent) - GetGValue(left) - GetGValue(background)) <= 4 &&
+             abs(2 * GetBValue(translucent) - GetBValue(left) - GetBValue(background)) <= 4);
+        // The two halves of the JPEG meet at the center. Check the solid
+        // areas away from the seam while still sampling the opaque PNG center.
+        bool artwork_matches = portrait ?
+            near_color(center, left, tolerance) && near_color(above, left, tolerance) &&
+            near_color(below, left, tolerance) && before == background && after == background :
+            (left != right || near_color(center, left, tolerance)) &&
+            near_color(before, left, tolerance) && near_color(after, right, tolerance) &&
+            above == background && below == background;
+        if (background != CLR_INVALID && !near_color(background, left, tolerance) &&
+            !near_color(background, right, tolerance) && artwork_matches &&
+            alpha_matches) {
+            if (++stable == 3) return;
+        } else {
+            stable = 0;
+        }
+    } while (retry(deadline));
+    RECT final = first_icon_rect();
+    fprintf(stderr, "Thumbnail bounds (%ld,%ld,%ld,%ld), final (%ld,%ld,%ld,%ld), DPI side %d.\n",
+            rect.left, rect.top, rect.right, rect.bottom, final.left, final.top, final.right, final.bottom, side);
+    fprintf(stderr, "COLORREF expected left %08lx and right %08lx; center %08lx, left %08lx, right %08lx, above %08lx, "
+            "below %08lx, background %08lx, translucent %08lx.\n",
+            left, right, center, before, after, above, below, background, translucent);
+    fail("thumbnail artwork and transparent aspect-fit padding");
+}
+
+static void check_grid_repaints(int limit, bool available) {
+    stage = available ? "checking available thumbnails in repeated 4K paints" :
+                        "checking unavailable thumbnails in repeated 4K paints";
+    enum { VIEWPORT_TILES = 26 * 15 };
+    uint64_t used[ICON_MAX_SLOTS] = {0}, clock = 0;
+    int keys[ICON_MAX_SLOTS] = {0}, count = ICON_DEFAULT_SLOTS;
+    for (int i = 0; i < count; ++i) {
+        keys[i] = i + 1;
+        used[i] = ++clock;
+    }
+
+    for (int paint = 0; paint < 3; ++paint) {
+        int loads = 0;
+        for (int i = 0; i < VIEWPORT_TILES; ++i) {
+            int key = ICON_DEFAULT_SLOTS + 1 + i;
+            int slot = 0;
+            while (slot < count && abs(keys[slot]) != key) ++slot;
+            if (slot == count) {
+                slot = icon_next_slot(count, limit, used);
+                if (slot == count) ++count;
+                keys[slot] = available ? key : -key;
+                ++loads;
+            }
+            REQUIRE(keys[slot] == (available ? key : -key));
+            used[slot] = ++clock;
+        }
+        REQUIRE(loads == (paint == 0 ? VIEWPORT_TILES : 0));
+        if (paint == 0) {
+            for (int i = 0; i < ICON_TYPE_MARGIN; ++i) {
+                int slot = icon_next_slot(count, limit, used);
+                if (slot == count) ++count;
+                keys[slot] = -1 - i;
+                used[slot] = ++clock;
+            }
+        }
+    }
+}
+
+static void test_grid_cache(void) {
+    stage = "checking grid cache sizing";
+    int limit = icon_grid_slot_limit(3840, 2160, 148, 148);
+    REQUIRE(limit == 27 * 16 + ICON_TYPE_MARGIN);
+    REQUIRE(icon_grid_slot_limit(7680, 4320, 148, 148) == 53 * 31 + ICON_TYPE_MARGIN);
+    REQUIRE(icon_grid_slot_limit(3840, 2160, 296, 296) == ICON_DEFAULT_SLOTS);
+    REQUIRE(icon_grid_slot_limit(3840, 2160, 0, 0) == ICON_DEFAULT_SLOTS);
+    REQUIRE(icon_grid_slot_limit(INT32_MAX, INT32_MAX, 1, 1) == ICON_MAX_SLOTS);
+    check_grid_repaints(limit, true);
+    check_grid_repaints(limit, false);
+}
+
+static void test_thumbnails(void) {
+    // Solid-color 96×48 and 48×96 PNGs. The landscape's bottom quarter has half alpha.
+    static const char landscape[] =
+        "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d"
+        "\x49\x48\x44\x52\x00\x00\x00\x60\x00\x00\x00\x30"
+        "\x08\x06\x00\x00\x00\xee\x16\x7f\xcf\x00\x00\x00"
+        "\x69\x49\x44\x41\x54\x78\xda\xed\xd3\x41\x11\x00"
+        "\x20\x0c\x03\x41\x8a\x8b\xba\xc5\x5c\x45\x54\x0d"
+        "\x78\xe0\xc3\x83\x3d\x09\xd9\x49\x74\xd6\x1e\x7a"
+        "\xd6\x34\x01\x00\x00\x02\x00\x40\x00\x00\x08\x00"
+        "\x00\x01\x00\x20\x00\x00\x04\x00\x80\x00\x00\x10"
+        "\x00\x00\x02\x00\x40\x00\x00\x08\x00\x00\x01\x00"
+        "\x20\x00\x00\x04\x00\x80\x00\x00\x10\x00\x00\xba"
+        "\x2f\x3a\x6b\x99\xc1\x03\x00\x08\x00\x00\x01\x00"
+        "\x20\x00\x00\x04\x00\x80\x00\x7c\xd1\x01\x6b\xbf"
+        "\x05\x4c\x36\x45\x13\xe4\x00\x00\x00\x00\x49\x45"
+        "\x4e\x44\xae\x42\x60\x82";
+    static const char portrait[] =
+        "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d"
+        "\x49\x48\x44\x52\x00\x00\x00\x30\x00\x00\x00\x60"
+        "\x08\x02\x00\x00\x00\xd4\xee\x66\x27\x00\x00\x00"
+        "\x58\x49\x44\x41\x54\x78\xda\xed\xce\x01\x0d\x00"
+        "\x30\x08\x00\x20\x7d\x11\xfb\x87\x31\x87\x35\x5e"
+        "\xc3\x39\x48\x40\x56\x4f\x6c\xf2\x62\x19\x21\x21"
+        "\x21\x21\x21\x21\x21\x21\x21\x21\x21\x21\x21\x21"
+        "\x21\x21\x21\x21\x21\x21\x21\x21\x21\x21\x21\x21"
+        "\x21\x21\x21\x21\x21\x21\x21\x21\x21\x21\x21\x21"
+        "\x21\x21\x21\x21\x21\x21\x21\x21\x21\x21\x21\x21"
+        "\x21\xa1\x9b\xa1\x0f\xce\x0b\x02\x93\xcf\x51\x0c"
+        "\x77\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60"
+        "\x82";
+    enum { LANDSCAPE, PORTRAIT, CORRUPT, JPEG };
+    static const WCHAR *const names[] = {
+        L"thumbnail landscape.png", L"thumbnail portrait.png", L"thumbnail corrupt.png", L"thumbnail progressive.JPEG"
+    };
+    static const char *const bytes[] = {landscape, portrait, landscape};
+    static const DWORD lengths[] = {sizeof(landscape) - 1, sizeof(portrait) - 1, 12};
+    stage = "creating image thumbnail fixtures";
+    for (unsigned i = 0; i < ARRAYSIZE(names); ++i) {
+        int n = swprintf(thumbnail_paths[i], MAX_PATH, L"%ls\\%ls", root, names[i]);
+        REQUIRE(n > 0 && n < MAX_PATH);
+        if (i == JPEG) {
+            REQUIRE(CopyFileW(L"tools\\exe-icon-wasm\\tests\\fixtures\\thumbnail-progressive.jpg", thumbnail_paths[i], TRUE));
+            continue;
+        }
+        HANDLE file = CreateFileW(thumbnail_paths[i], GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        REQUIRE(file != INVALID_HANDLE_VALUE);
+        DWORD wrote = 0;
+        REQUIRE(WriteFile(file, bytes[i], lengths[i], &wrote, NULL) && wrote == lengths[i]);
+        REQUIRE(CloseHandle(file));
+    }
+
+    stage = "checking large grid spacing and landscape thumbnail pixels";
+    select_view(1);
+    search_fixture(names[LANDSCAPE], 1);
+    LRESULT spacing = message(list, LVM_GETITEMSPACING, FALSE, 0);
+    int stride = MulDiv(148, (int)GetDpiForWindow(list), 96);
+    REQUIRE(LOWORD(spacing) == stride && HIWORD(spacing) == stride);
+    COLORREF pink = RGB(217, 25, 197), cyan = RGB(31, 205, 231);
+    // The pinned local-file reader requires native Windows volume information.
+    if (use_msaa) expect_thumbnail_pixels(96, pink, pink, false, true, 0);
+
+    stage = "checking progressive JPEG thumbnail after replacing the query";
+    search_fixture(names[JPEG], 1);
+    if (use_msaa) expect_thumbnail_pixels(96, RGB(255, 0, 0), RGB(0, 0, 255), false, false, 5);
+
+    stage = "checking portrait thumbnail after replacing the query";
+    search_fixture(names[PORTRAIT], 1);
+    if (use_msaa) expect_thumbnail_pixels(96, cyan, cyan, true, false, 0);
+
+    stage = "checking the compact table reuses the portrait thumbnail";
+    select_view(0);
+    if (use_msaa) expect_thumbnail_pixels(32, cyan, cyan, true, false, 0);
+
+    stage = "checking corrupt image fallback in the compact table";
+    search_fixture(names[CORRUPT], 1);
+    expect_icon(cyan, false);
+    for (unsigned i = 0; i < ARRAYSIZE(thumbnail_paths); ++i) {
+        REQUIRE(DeleteFileW(thumbnail_paths[i]));
+        thumbnail_paths[i][0] = 0;
+    }
+}
+
 static void activate_panel_button(HWND button) {
     if (use_msaa) click(button);
     else message(button, BM_CLICK, 0, 0);
@@ -1260,6 +1486,8 @@ int wmain(int argc, WCHAR **argv) {
         fputs("Usage on a controlled desktop: drill-native-window.exe <path-to-Drill.exe>\n", stderr);
         return 2;
     }
+    test_grid_cache();
+    stage = "startup";
     if (use_msaa) {
         REQUIRE(SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED)));
     } else {
@@ -1298,6 +1526,7 @@ int wmain(int argc, WCHAR **argv) {
     }
     stage = "settings and icon rendering";
     panels();
+    test_thumbnails();
     stage = "paging settings and Continue";
     paging_settings(argv[1]);
     stage = "persisting the MCP opt-in";
@@ -1308,7 +1537,7 @@ int wmain(int argc, WCHAR **argv) {
     stage = "displaying macOS bundle icons";
     bundle_icons(argv[1]);
     if (use_msaa) CoUninitialize();
-    fputs("Native Windows search, selection, clipboard, sorting, result views, launch shortcuts, panels, paging, AI settings, geometry and bundle icons passed.\n",
+    fputs("Native Windows search, selection, clipboard, sorting, result views, launch shortcuts, panels, paging, AI settings, geometry, thumbnails and bundle icons passed.\n",
           use_msaa ? stdout : stderr);
     return 0;
 }

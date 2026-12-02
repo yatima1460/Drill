@@ -1,4 +1,4 @@
-use crate::icons::EmbeddedIcons;
+use crate::icons::Artwork;
 use crate::rows::{text, Rows};
 use crate::search::{Hit, Poll, Roots, Session};
 use crate::tree::Tree;
@@ -34,7 +34,7 @@ pub(super) struct Model {
     pub tree: Tree,
     pub status: CString,
     pub revision: u64,
-    pub icons: EmbeddedIcons,
+    pub artwork: Artwork,
     pub icon_revision: u64,
 }
 
@@ -74,7 +74,7 @@ impl Model {
             tree: Tree::default(),
             status: c"Searching · 0 results".into(),
             revision: 1,
-            icons: EmbeddedIcons::new(),
+            artwork: Artwork::new(),
             icon_revision: 1,
         }
     }
@@ -110,7 +110,7 @@ impl Model {
         self.phase = Phase::Debouncing(now + DEBOUNCE);
         self.rows.clear();
         self.tree.reset();
-        self.icons.clear();
+        self.artwork.clear();
         self.icon_revision += 1;
         self.page_start = 0;
         self.update_limit();
@@ -170,7 +170,7 @@ impl Model {
 
     /// Returns true when a full batch suggests another turn can deliver results.
     pub fn tick(&mut self, now: Instant) -> bool {
-        if self.icons.poll() {
+        if self.artwork.poll() {
             self.icon_revision += 1;
         }
         if matches!(self.phase, Phase::Debouncing(deadline) if now >= deadline) {

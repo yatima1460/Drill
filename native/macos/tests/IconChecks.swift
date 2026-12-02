@@ -22,17 +22,17 @@ func exerciseResultIcons() throws {
     let preferences = UserDefaults(suiteName: domain)!
     defer { preferences.removePersistentDomain(forName: domain) }
 
-    func mount(_ content: some View) -> NSWindow {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 32, height: 32),
+    func mount(_ content: some View, side: CGFloat = 32) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: side, height: side),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = NSHostingView(rootView: content.defaultAppStorage(preferences))
         return window
     }
 
-    func snapshot(_ window: NSWindow, view target: NSView? = nil) throws -> Data {
+    func snapshot(_ window: NSWindow, view target: NSView? = nil, side: CGFloat = 32) throws -> Data {
         guard let view = target ?? window.contentView,
-              view.fittingSize == NSSize(width: 32, height: 32) else {
-            throw IconFailure(message: "Result icons must occupy 32 × 32 points")
+              view.fittingSize == NSSize(width: side, height: side) else {
+            throw IconFailure(message: "Result artwork must occupy \(side) × \(side) points")
         }
         view.layoutSubtreeIfNeeded()
         view.displayIfNeeded()
@@ -46,30 +46,33 @@ func exerciseResultIcons() throws {
         return png
     }
 
-    func nativeReference(_ image: NSImage) throws -> Data {
-        guard let raster = resultIconBitmap(image) else {
+    func nativeReference(_ image: NSImage, size: ResultArtworkSize = .compact, side: CGFloat = 32) throws -> Data {
+        guard let raster = resultIconBitmap(image, size: size),
+              raster.width == Int(side * 2), raster.height == Int(side * 2) else {
             throw IconFailure(message: "Could not render the native reference artwork")
         }
-        let reference = mount(Image(decorative: raster, scale: 2).resizable().frame(width: 32, height: 32))
-        return try snapshot(reference)
+        let reference = mount(Image(decorative: raster, scale: 2).resizable().frame(width: side, height: side), side: side)
+        return try snapshot(reference, side: side)
     }
 
     func rowWindow(_ path: String, directory: Bool = false, reduceMotion: Bool = false,
+                   size: ResultArtworkSize = .compact, side: CGFloat = 32,
                    inspect: @escaping @Sendable (Data) -> FileIconAvailability = inspectFileIconAvailability,
                    decodeGIF: @escaping @Sendable (Data) -> AnimatedIcon? = { AnimatedIcon.decodeGIF($0) }) -> NSWindow {
         let url = URL(fileURLWithPath: path, isDirectory: directory)
         let row = SearchRow(url: url, path: Data(url.path.utf8), name: url.lastPathComponent, rank: 0,
                             isDirectory: directory, size: nil, modifiedSeconds: nil, modifiedNanos: 0)
-        return mount(ResultIcon(row: row, inspect: inspect, reduceMotionOverride: reduceMotion, decodeGIF: decodeGIF))
+        return mount(ResultIcon(row: row, size: size, inspect: inspect,
+                                reduceMotionOverride: reduceMotion, decodeGIF: decodeGIF), side: side)
     }
 
     @discardableResult
-    func wait(_ window: NSWindow, _ message: String, view: NSView? = nil,
+    func wait(_ window: NSWindow, _ message: String, view: NSView? = nil, side: CGFloat = 32,
               until matches: (Data) -> Bool) throws -> Data {
         let deadline = Date(timeIntervalSinceNow: 5)
         repeat {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.025))
-            let rendered = try snapshot(window, view: view)
+            let rendered = try snapshot(window, view: view, side: side)
             if matches(rendered) { return rendered }
         } while Date() < deadline
         throw IconFailure(message: message)
@@ -126,6 +129,10 @@ func exerciseResultIcons() throws {
         let expected = try nativeReference(NSWorkspace.shared.icon(forFile: path))
         try wait(rowWindow(path, directory: directory), "Missing native artwork for \(path)") { $0 == expected }
     }
+    let gridDocumentArt = try nativeReference(NSWorkspace.shared.icon(forFile: document), size: .grid, side: 96)
+    try wait(rowWindow(document, size: .grid, side: 96), "Grid should render full-size native artwork", side: 96) {
+        $0 == gridDocumentArt
+    }
 
     // The nonexistent mixed-case library should show a type icon without inspecting its path.
     let library = manager.temporaryDirectory.appendingPathComponent("DrillIcon-\(UUID()).PhOtOsLiBrArY")
@@ -140,6 +147,11 @@ func exerciseResultIcons() throws {
 
     // A three-second, 2:1 H.264 fixture with orange and cyan halves.
     let mp4 = URL(fileURLWithPath: "native/macos/tests/fixtures/drill-thumbnail.MP4")
+    let gridThumbnail = ResultArtworkSize.grid.thumbnailRequest(at: mp4, type: .mpeg4Movie)
+    let compactThumbnail = ResultArtworkSize.compact.thumbnailRequest(at: mp4, type: .mpeg4Movie)
+    try require(gridThumbnail.size == CGSize(width: 96, height: 96) && gridThumbnail.scale == 2
+                && compactThumbnail.size == CGSize(width: 32, height: 32) && compactThumbnail.scale == 2,
+                "Quick Look requests must match the artwork size in points at the same backing scale")
     func showsWidescreenColors(_ png: Data) -> Bool {
         guard let bitmap = NSBitmapImageRep(data: png) else { return false }
         let x = bitmap.pixelsWide / 4
@@ -154,6 +166,8 @@ func exerciseResultIcons() throws {
     }
     try wait(rowWindow(mp4.path), "An MP4 should show its video frame without stretching it",
              until: showsWidescreenColors)
+    try wait(rowWindow(mp4.path, size: .grid, side: 96),
+             "Grid should render larger aspect-fit video thumbnails", side: 96, until: showsWidescreenColors)
     let gif = URL(fileURLWithPath: "tools/exe-icon-wasm/tests/fixtures/drill-animated.GIF")
     let reopenedGIF = manager.temporaryDirectory.appendingPathComponent("drill-gif-cache-\(UUID()).gif")
     try manager.copyItem(at: gif, to: reopenedGIF)
@@ -185,6 +199,9 @@ func exerciseResultIcons() throws {
     let stillFrame = try snapshot(stillGIF)
     try require(redFrame(stillFrame), "Reduce Motion should keep the GIF still")
     try require(decodeCount.withLock { $0 } == 1, "Remounting a GIF should reuse the decoded frames")
+    let gridGIF = rowWindow(reopenedGIF.path, reduceMotion: true, size: .grid, side: 96, decodeGIF: decode)
+    try wait(gridGIF, "Grid should reuse bounded GIF frames at the preview size", side: 96, until: redFrame)
+    try require(decodeCount.withLock { $0 } == 1, "Displaying a larger GIF should reuse the same decoded frames")
     do {
         let file = try FileHandle(forWritingTo: reopenedGIF)
         defer { try? file.close() }

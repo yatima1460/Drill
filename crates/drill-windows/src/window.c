@@ -23,6 +23,7 @@ typedef struct {
     DrillPlacement placement;
     HWND hwnd, query_label, query, mode_label, mode, table, tree, status, stop, resume;
     HFONT font, metadata_font;
+    HWND painting_results;
     DrillTextRenderer *text;
     DrillHighlightQuery *highlight;
     DrillTreeSlot *tree_slots;
@@ -360,6 +361,16 @@ static LRESULT dark_button(DrillWindow *ui, NMCUSTOMDRAW *draw) {
 
 static LRESULT CALLBACK control_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR sub, DWORD_PTR data) {
     DrillWindow *ui = (DrillWindow *)data;
+    // The controls also request image data for hit testing and accessibility.
+    // Only their drawing pass should start thumbnail work.
+    if ((hwnd == ui->table || hwnd == ui->tree) && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {
+        drill_win_prepare_icons(ui->actions, hwnd == ui->table && ui->view == MENU_GRID);
+        HWND previous = ui->painting_results;
+        ui->painting_results = hwnd;
+        LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+        ui->painting_results = previous;
+        return result;
+    }
     if (hwnd == ui->query) {
         // A standard EDIT has one undo record. EM_UNDO toggles that record, including
         // when invoked through the native edit context menu.
@@ -604,10 +615,10 @@ static LRESULT CALLBACK search_window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARA
                 if (ui->view == MENU_TABLE) ui->table_widths[i] = ListView_GetColumnWidth(ui->table, i);
                 ui->table_widths[i] = MulDiv(ui->table_widths[i], (int)ui->dpi, (int)old);
             }
-            if (ui->view != MENU_TREE) setup_flat_view(ui);
             ui->previous_width = MulDiv(ui->previous_width, (int)ui->dpi, (int)old);
             apply_font(ui);
             drill_win_reset_icons(ui->actions);
+            if (ui->view != MENU_TREE) setup_flat_view(ui);
         }
         RECT *rect = (RECT *)lp;
         SetWindowPos(hwnd, NULL, rect->left, rect->top, rect->right - rect->left,

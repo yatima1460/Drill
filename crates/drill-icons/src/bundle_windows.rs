@@ -52,8 +52,8 @@ const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
 const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_OPEN_NO_RECALL: u32 = 0x0040_0000;
 
-pub(super) fn contents(bundle: &Path, is_current: &impl Fn() -> bool) -> Option<File> {
-    let mut parts = bundle.components();
+pub(super) fn directory(path: &Path, is_current: &impl Fn() -> bool) -> Option<File> {
+    let mut parts = path.components();
     let Component::Prefix(prefix) = parts.next()? else {
         return None;
     };
@@ -73,10 +73,7 @@ pub(super) fn contents(bundle: &Path, is_current: &impl Fn() -> bool) -> Option<
         };
         parent = child(&parent, name, true)?;
     }
-    if !is_current() {
-        return None;
-    }
-    child(&parent, OsStr::new("Contents"), true)
+    is_current().then_some(parent)
 }
 
 fn local_root(letter: u8) -> Option<File> {
@@ -172,16 +169,7 @@ fn open(parent: HANDLE, name: &mut [u16], directory: bool) -> Option<File> {
     };
     let sharing = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     let file = open_handle(parent, name, access, kind, sharing)?;
-    // SAFETY: file owns this live handle.
-    if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
-        return None;
-    }
-    let meta = file.metadata().ok()?;
-    let excluded = FILE_ATTRIBUTE_OFFLINE
-        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
-        | FILE_ATTRIBUTE_RECALL_ON_OPEN
-        | FILE_ATTRIBUTE_REPARSE_POINT;
-    if meta.file_attributes() & excluded != 0 || meta.is_dir() != directory {
+    if !resident_disk_entry(&file, directory) {
         return None;
     }
     if directory {
@@ -190,13 +178,27 @@ fn open(parent: HANDLE, name: &mut [u16], directory: bool) -> Option<File> {
     // Reopen the verified object through its live handle and an empty name.
     // This keeps the no-recall and no-reparse options on the synchronous data
     // handle without resolving the original filename again.
-    open_handle(
+    let data = open_handle(
         file.as_raw_handle(),
         &mut [],
         FILE_READ_DATA,
         FILE_NON_DIRECTORY_FILE,
         FILE_SHARE_READ,
-    )
+    )?;
+    resident_disk_entry(&data, false).then_some(data)
+}
+
+fn resident_disk_entry(file: &File, directory: bool) -> bool {
+    // SAFETY: file owns this live handle.
+    if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
+        return false;
+    }
+    let excluded = FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_REPARSE_POINT;
+    file.metadata()
+        .is_ok_and(|meta| meta.file_attributes() & excluded == 0 && meta.is_dir() == directory)
 }
 
 #[cfg(test)]
@@ -254,7 +256,7 @@ mod tests {
             .join(ancestor)
             .join("Example.app");
         std::fs::create_dir_all(app.join("Contents")).unwrap();
-        assert!(contents(&app, &|| true).is_some());
+        assert!(super::super::contents(&app, &|| true).is_some());
     }
 
     #[test]
@@ -286,7 +288,31 @@ mod tests {
             r"\\.\pipe\Example.app",
             r"C:Example.app",
         ] {
-            assert!(contents(Path::new(path), &|| true).is_none(), "{path}");
+            assert!(directory(Path::new(path), &|| true).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn skips_offline_files_and_ancestors() {
+        use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_NORMAL};
+
+        let temp = crate::test_directory::private_temp_dir();
+        let dir = temp.path().canonicalize().unwrap();
+        let path = dir.join("photo.png");
+        std::fs::write(&path, b"photo").unwrap();
+        let read = || super::super::read_file(&path, 5, &|| true);
+        assert_eq!(read().as_deref(), Some(&b"photo"[..]));
+
+        for entry in [&path, &dir] {
+            let wide: Vec<_> = entry.as_os_str().encode_wide().chain([0]).collect();
+            // SAFETY: the name is NUL terminated and names a private test fixture.
+            let marked = unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_OFFLINE) };
+            assert_ne!(marked, 0);
+            let skipped = read().is_none();
+            // SAFETY: this restores the attributes of the same fixture.
+            let restored = unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_NORMAL) };
+            assert_ne!(restored, 0);
+            assert!(skipped, "opened offline entry {entry:?}");
         }
     }
 }

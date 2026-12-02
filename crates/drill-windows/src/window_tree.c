@@ -448,7 +448,8 @@ static LRESULT tree_notify(DrillWindow *ui, NMHDR *note) {
         TVITEMW *item = &((NMTVDISPINFOW *)note)->item;
         uint64_t row = item->lParam > 0 && (size_t)item->lParam <= ui->tree_capacity ?
                        ui->tree_slots[item->lParam].row : 0;
-        int icon = row ? drill_win_icon(ui->actions, row, false) : drill_win_folder_icon(ui->actions);
+        int icon = row ? drill_win_icon(ui->actions, row, false, ui->painting_results == ui->tree) :
+                         drill_win_folder_icon(ui->actions);
         item->iImage = item->iSelectedImage = icon;
         break;
     }

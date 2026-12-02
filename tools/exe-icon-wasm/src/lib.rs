@@ -4,6 +4,7 @@ mod gif_icon;
 mod icns;
 mod pe;
 mod resource;
+mod thumbnail;
 
 #[no_mangle]
 pub extern "C" fn allocate(size: u32) -> *mut u8 {
@@ -26,6 +27,11 @@ pub extern "C" fn decode_icns(ptr: *const u8, len: u32) -> *mut u8 {
 #[no_mangle]
 pub extern "C" fn decode_gif(ptr: *const u8, len: u32) -> *mut u8 {
     decode_with(ptr, len, gif_icon::extract)
+}
+
+#[no_mangle]
+pub extern "C" fn decode_thumbnail(ptr: *const u8, len: u32) -> *mut u8 {
+    decode_with(ptr, len, thumbnail::extract)
 }
 
 fn decode_with(ptr: *const u8, len: u32, extract: fn(&[u8]) -> Option<Vec<u8>>) -> *mut u8 {

@@ -13,7 +13,7 @@ enum MountAccess {
     CachedTraversal,
 }
 
-pub(super) fn contents(path: &Path, is_current: &impl Fn() -> bool) -> Option<File> {
+pub(super) fn directory(path: &Path, is_current: &impl Fn() -> bool) -> Option<File> {
     let start = if path.is_absolute() { c"/" } else { c"." };
     let parent = open_path(libc::AT_FDCWD, start, MountAccess::Local)?;
     let mount = mount_id(&parent)?;
@@ -47,10 +47,7 @@ fn walk(
         parent = next;
         mount = next_mount;
     }
-    if access != MountAccess::Local {
-        return None;
-    }
-    child(&parent, OsStr::new("Contents"), true)
+    (access == MountAccess::Local && is_current()).then_some(parent)
 }
 
 pub(super) fn child(parent: &File, name: &OsStr, directory: bool) -> Option<File> {
@@ -199,9 +196,8 @@ mod tests {
     }
 
     #[test]
-    fn overlay_cannot_supply_bundle_contents() {
+    fn overlay_cannot_supply_a_data_directory() {
         let fixture = crate::test_directory::private_temp_dir();
-        std::fs::create_dir(fixture.path().join("Contents")).unwrap();
         let bundle = File::open(fixture.path()).unwrap();
         let mount = mount_id(&bundle).unwrap();
         for (access, readable) in [

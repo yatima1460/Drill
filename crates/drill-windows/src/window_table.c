@@ -37,7 +37,8 @@ static void display_item(DrillWindow *ui, LVITEMW *item) {
         }
     }
     if (item->mask & LVIF_IMAGE) {
-        item->iImage = (id && ui->actions) ? drill_win_icon(ui->actions, id, ui->view == MENU_GRID) : I_IMAGENONE;
+        item->iImage = (id && ui->actions) ?
+            drill_win_icon(ui->actions, id, ui->view == MENU_GRID, ui->painting_results == ui->table) : I_IMAGENONE;
     }
 }
 
@@ -181,7 +182,7 @@ static void setup_flat_view(DrillWindow *ui) {
     SetWindowLongPtrW(ui->table, GWL_STYLE, list ? style | LVS_NOCOLUMNHEADER : style & ~LVS_NOCOLUMNHEADER);
     SendMessageW(ui->table, LVM_SETVIEW, ui->view == MENU_GRID ? LV_VIEW_ICON : LV_VIEW_DETAILS, 0);
     if (ui->view == MENU_GRID) {
-        ListView_SetIconSpacing(ui->table, px(ui, 140), px(ui, 115));
+        ListView_SetIconSpacing(ui->table, px(ui, 148), px(ui, 148));
     } else {
         for (int i = 0; i < 4; ++i) ListView_SetColumnWidth(ui->table, i, list ? 0 : ui->table_widths[i]);
         if (list) fit_list_column(ui);

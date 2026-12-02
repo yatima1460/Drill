@@ -7,6 +7,11 @@ const PE_FUEL: u64 = 80_000_000;
 // single frame in LM Studio's icon used 328 million fuel on the shipped guest.
 const ICNS_FUEL: u64 = 400_000_000;
 const GIF_FUEL: u64 = 6_000_000_000;
+// A 12.6 MP RGBA PNG used 4.31 billion fuel on the bundled decoder.
+const PNG_THUMBNAIL_FUEL: u64 = 6_000_000_000;
+// A 15.9 MP progressive JPEG used 13.23 billion fuel.
+const JPEG_THUMBNAIL_FUEL: u64 = 16_000_000_000;
+pub(super) const THUMBNAIL_BYTES: usize = 96 * 96 * 4;
 
 pub(super) struct Decoder {
     module: Module,
@@ -21,18 +26,18 @@ impl Decoder {
         Some(Self { module })
     }
     pub(super) fn decode(&self, bytes: &[u8], export: &'static str) -> Option<Vec<u8>> {
-        let limits = crate::guest_limits(if export == "decode_gif" {
-            128 << 20
-        } else {
-            64 << 20
-        });
+        let (memory_limit, fuel) = match export {
+            "decode_gif" => (128 << 20, GIF_FUEL),
+            "decode_thumbnail" if bytes.starts_with(&[0xff, 0xd8, 0xff]) => {
+                (160 << 20, JPEG_THUMBNAIL_FUEL)
+            }
+            "decode_thumbnail" => (160 << 20, PNG_THUMBNAIL_FUEL),
+            "decode_icns" => (64 << 20, ICNS_FUEL),
+            _ => (64 << 20, PE_FUEL),
+        };
+        let limits = crate::guest_limits(memory_limit);
         let mut store = Store::new(self.module.engine(), limits);
         store.limiter(|limits: &mut StoreLimits| limits);
-        let fuel = match export {
-            "decode_gif" => GIF_FUEL,
-            "decode_icns" => ICNS_FUEL,
-            _ => PE_FUEL,
-        };
         store.set_fuel(fuel).ok()?;
         let linker = Linker::new(self.module.engine());
         let instance = linker
@@ -60,6 +65,8 @@ impl Decoder {
                 return None;
             }
             8 + frames * (4 + RGBA_BYTES)
+        } else if export == "decode_thumbnail" {
+            THUMBNAIL_BYTES
         } else {
             RGBA_BYTES
         };
@@ -105,6 +112,22 @@ mod tests {
         let pixels = decoder.decode(&icon, "decode_icns").expect("1024 px ICNS");
         assert_eq!(pixels.len(), RGBA_BYTES);
         assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
+    }
+
+    #[test]
+    fn snapshots_decode_to_a_fixed_thumbnail_inside_the_guest() {
+        let decoder = Decoder::new().unwrap();
+        for bytes in [
+            &include_bytes!("../../../src/assets/drill-macos.png")[..],
+            &include_bytes!(
+                "../../../tools/exe-icon-wasm/tests/fixtures/thumbnail-progressive.jpg"
+            )[..],
+        ] {
+            let result = decoder.decode(bytes, "decode_thumbnail").unwrap();
+            assert_eq!(result.len(), THUMBNAIL_BYTES);
+            assert!(result.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
+            assert!(decoder.decode(&bytes[..100], "decode_thumbnail").is_none());
+        }
     }
 
     #[test]
