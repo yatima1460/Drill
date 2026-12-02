@@ -17,9 +17,9 @@ dev	paraphrase	instructions for operating the clothes washer	Personal/Home/Washi
 dev	explicit	fuzzy:sordough startre feedng	Personal/Kitchen/Sourdough_Starter_Feeding_Schedule.md
 dev	explicit	glob:Project-Handbook-v?.pdf	Work/Atlas/Operations/Project-Handbook-v2.pdf|Work/Atlas/Operations/Project-Handbook-v3.pdf
 dev	explicit	regex:^IMG_0421\.(xmp|jpg)$	Personal/Photos/Trieste/IMG_0421.xmp|Personal/Photos/Ljubljana/IMG_0421.jpg
-dev	no_answer	MER-4818_customer_refund_receipt.pdf	
-dev	no_answer	August dog grooming appointment	
-dev	no_answer	official school transcript for a chemistry degree	
+dev	no_answer	MER-4818_customer_refund_receipt.pdf	""
+dev	no_answer	August dog grooming appointment	""
+dev	no_answer	official school transcript for a chemistry degree	""
 holdout	exact	PO-02694-Elevator-Inspection.pdf	Work/Juniper/Procurement/PO-02694-Elevator-Inspection.pdf
 holdout	exact	Boarding_Pass_OS174_2026-05-04.pkpass	Personal/Travel/Boarding_Pass_OS174_2026-05-04.pkpass
 holdout	exact	Apartment_Lease_Renewal_2026.pdf	Personal/Home/Apartment_Lease_Renewal_2026.pdf
@@ -38,6 +38,6 @@ holdout	paraphrase	form to sign up as an unpaid helper	Personal/Community/Volunt
 holdout	explicit	fuzzy:schngen vsa aplicaton	Personal/Travel/Schengen_Visa_Application.pdf
 holdout	explicit	glob:**/Trieste/IMG_042?.heic	Personal/Photos/Trieste/IMG_0421.heic|Personal/Photos/Trieste/IMG_0422.heic
 holdout	explicit	regex:^Press_Release_Riverfront_Opening\.(docx|pdf)$	Work/Juniper/Communications/Press_Release_Riverfront_Opening.docx|Work/Juniper/Communications/Press_Release_Riverfront_Opening.pdf
-holdout	no_answer	Boarding_Pass_OS174_2026-05-14.pkpass	
-holdout	no_answer	renewal papers for my driving permit	
-holdout	no_answer	February 2026 water bill	
+holdout	no_answer	Boarding_Pass_OS174_2026-05-14.pkpass	""
+holdout	no_answer	renewal papers for my driving permit	""
+holdout	no_answer	February 2026 water bill	""
