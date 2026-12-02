@@ -6,7 +6,7 @@ typedef struct DrillWinIcons DrillWinIcons;
 DrillWinIcons *drill_win_icons_create(HWND owner, HWND table, HWND tree, DrillModel *model);
 void drill_win_icons_destroy(DrillWinIcons *icons);
 void drill_win_icons_reset(DrillWinIcons *icons);
-int drill_win_icons_get(DrillWinIcons *icons, uint64_t id, bool exe, bool appimage, bool large);
+int drill_win_icons_get(DrillWinIcons *icons, uint64_t id, bool exe, bool appimage, bool large, bool painting);
 
 HWND drill_panel_show(HWND owner, HWND previous, bool settings,
                       const DWORD prefs[WIN_PREF_COUNT], bool dark);
@@ -127,10 +127,10 @@ bool drill_win_dialog_message(DrillWinActions *actions, MSG *message) {
            IsDialogMessageW(root, message);
 }
 
-int drill_win_icon(DrillWinActions *actions, uint64_t id, bool large) {
+int drill_win_icon(DrillWinActions *actions, uint64_t id, bool large, bool painting) {
     if (!actions || !actions->icons) return I_IMAGENONE;
     return drill_win_icons_get(actions->icons, id, actions->prefs[WIN_EXE_ICONS] != 0,
-                               actions->prefs[WIN_APPIMAGE_ICONS] != 0, large);
+                               actions->prefs[WIN_APPIMAGE_ICONS] != 0, large, painting);
 }
 
 int drill_win_folder_icon(const DrillWinActions *actions) {

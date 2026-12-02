@@ -25,7 +25,7 @@ DWORD drill_win_set_paging(DrillWinActions *actions, unsigned key, DWORD value);
 void drill_win_open(DrillWinActions *actions, uint64_t id);
 void drill_win_copy_path(DrillWinActions *actions, uint64_t id);
 void drill_win_context(DrillWinActions *actions, uint64_t id, POINT screen, bool apps);
-int drill_win_icon(DrillWinActions *actions, uint64_t id, bool large);
+int drill_win_icon(DrillWinActions *actions, uint64_t id, bool large, bool painting);
 int drill_win_folder_icon(const DrillWinActions *actions);
 bool drill_win_highlight(const DrillWinActions *actions);
 bool drill_win_monospace(const DrillWinActions *actions);

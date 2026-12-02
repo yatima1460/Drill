@@ -26,6 +26,7 @@ static const WCHAR *const files[] = {
 };
 static WCHAR paths[ARRAYSIZE(files)][MAX_PATH];
 static WCHAR tree_folders[2][MAX_PATH], tree_files[2][MAX_PATH];
+static WCHAR thumbnail_paths[3][MAX_PATH];
 
 static void fail(const char *message) {
     fprintf(stderr, "Native window test failed during %s: %s (Win32 error %lu)\n", stage, message, GetLastError());
@@ -87,6 +88,8 @@ static void clean_up(void) {
         if (*tree_files[i]) DeleteFileW(tree_files[i]);
         if (*tree_folders[i]) RemoveDirectoryW(tree_folders[i]);
     }
+    for (unsigned i = 0; i < ARRAYSIZE(thumbnail_paths); ++i)
+        if (*thumbnail_paths[i]) DeleteFileW(thumbnail_paths[i]);
     if (*root) RemoveDirectoryW(root);
 }
 
@@ -887,6 +890,108 @@ static void search_fixture(const WCHAR *query, int count) {
     selected(-1);
 }
 
+static RECT grid_icon_rect(void) {
+    // LVM_GETITEMRECT is a private control message. Its rectangle belongs
+    // in the address space of the child process that owns the list view.
+    RECT rect = {LVIR_ICON, 0, 0, 0};
+    void *remote = VirtualAllocEx(app.hProcess, NULL, sizeof(rect), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    REQUIRE(remote);
+    REQUIRE(WriteProcessMemory(app.hProcess, remote, &rect, sizeof(rect), NULL));
+    REQUIRE(message(list, LVM_GETITEMRECT, 0, (LPARAM)remote));
+    REQUIRE(ReadProcessMemory(app.hProcess, remote, &rect, sizeof(rect), NULL));
+    REQUIRE(VirtualFreeEx(app.hProcess, remote, 0, MEM_RELEASE));
+    return rect;
+}
+
+static void expect_grid_thumbnail(COLORREF color, bool portrait) {
+    RECT rect = grid_icon_rect();
+    int width = rect.right - rect.left, height = rect.bottom - rect.top;
+    int side = MulDiv(96, (int)GetDpiForWindow(list), 96);
+    REQUIRE(width >= side && height >= side);
+    ULONGLONG deadline = GetTickCount64() + 12000;
+    unsigned stable = 0;
+    do {
+        HDC dc = GetDC(list);
+        REQUIRE(dc);
+        int x = rect.left + width / 2, y = rect.top + height / 2;
+        COLORREF center = GetPixel(dc, x, y);
+        COLORREF before = GetPixel(dc, x - width / 3, y);
+        COLORREF after = GetPixel(dc, x + width / 3, y);
+        COLORREF above = GetPixel(dc, x, y - height / 3);
+        COLORREF below = GetPixel(dc, x, y + height / 3);
+        COLORREF background = GetPixel(dc, x - width / 3, y - height / 3);
+        ReleaseDC(list, dc);
+        if (center == color && background != color && background != CLR_INVALID &&
+            before == (portrait ? background : color) && after == (portrait ? background : color) &&
+            above == (portrait ? color : background) && below == (portrait ? color : background)) {
+            if (++stable == 3) return;
+        } else {
+            stable = 0;
+        }
+    } while (retry(deadline));
+    fail("96-pixel thumbnail and transparent aspect-fit padding");
+}
+
+static void test_thumbnails(void) {
+    // Solid-color 8×4 and 4×8 PNGs, generated from RGB scan lines.
+    static const BYTE landscape[] = {
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x04,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x3c, 0xaf, 0xe9, 0xa7, 0x00, 0x00, 0x00,
+        0x11, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xb8, 0x29, 0x79, 0x14,
+        0x2b, 0x62, 0xa0, 0x9e, 0x04, 0x00, 0xbb, 0x3a, 0x36, 0xe1, 0xc3, 0xed,
+        0x9b, 0xef, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
+        0x60, 0x82,
+    };
+    static const BYTE portrait[] = {
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x08,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x51, 0x51, 0xc9, 0x52, 0x00, 0x00, 0x00,
+        0x11, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x90, 0x3f, 0xfb, 0x1c,
+        0x8e, 0x18, 0x68, 0xc7, 0x01, 0x00, 0xc3, 0x8d, 0x3a, 0x61, 0x55, 0xa5,
+        0xd1, 0x7d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
+        0x60, 0x82,
+    };
+    static const WCHAR *const names[] = {L"thumbnail landscape.png", L"thumbnail portrait.png", L"thumbnail corrupt.png"};
+    static const BYTE *const bytes[] = {landscape, portrait, landscape};
+    static const DWORD lengths[] = {sizeof(landscape), sizeof(portrait), 12};
+    stage = "creating image thumbnail fixtures";
+    for (unsigned i = 0; i < ARRAYSIZE(names); ++i) {
+        int n = swprintf(thumbnail_paths[i], MAX_PATH, L"%ls\\%ls", root, names[i]);
+        REQUIRE(n > 0 && n < MAX_PATH);
+        HANDLE file = CreateFileW(thumbnail_paths[i], GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        REQUIRE(file != INVALID_HANDLE_VALUE);
+        DWORD wrote = 0;
+        REQUIRE(WriteFile(file, bytes[i], lengths[i], &wrote, NULL) && wrote == lengths[i]);
+        REQUIRE(CloseHandle(file));
+    }
+
+    stage = "checking large grid spacing and landscape thumbnail pixels";
+    select_view(1);
+    search_fixture(names[0], 1);
+    LRESULT spacing = message(list, LVM_GETITEMSPACING, FALSE, 0);
+    int stride = MulDiv(148, (int)GetDpiForWindow(list), 96);
+    REQUIRE(LOWORD(spacing) == stride && HIWORD(spacing) == stride);
+    // The pinned local-file reader requires native Windows volume information.
+    if (use_msaa) expect_grid_thumbnail(RGB(217, 25, 197), false);
+
+    stage = "checking portrait thumbnail after replacing the query";
+    search_fixture(names[1], 1);
+    if (use_msaa) expect_grid_thumbnail(RGB(31, 205, 231), true);
+
+    stage = "checking the compact table reuses the portrait thumbnail";
+    select_view(0);
+    if (use_msaa) expect_icon(RGB(31, 205, 231), true);
+
+    stage = "checking corrupt image fallback in the compact table";
+    search_fixture(names[2], 1);
+    expect_icon(RGB(31, 205, 231), false);
+    for (unsigned i = 0; i < ARRAYSIZE(thumbnail_paths); ++i) {
+        REQUIRE(DeleteFileW(thumbnail_paths[i]));
+        thumbnail_paths[i][0] = 0;
+    }
+}
+
 static void activate_panel_button(HWND button) {
     if (use_msaa) click(button);
     else message(button, BM_CLICK, 0, 0);
@@ -1298,6 +1403,7 @@ int wmain(int argc, WCHAR **argv) {
     }
     stage = "settings and icon rendering";
     panels();
+    test_thumbnails();
     stage = "paging settings and Continue";
     paging_settings(argv[1]);
     stage = "persisting the MCP opt-in";
@@ -1308,7 +1414,7 @@ int wmain(int argc, WCHAR **argv) {
     stage = "displaying macOS bundle icons";
     bundle_icons(argv[1]);
     if (use_msaa) CoUninitialize();
-    fputs("Native Windows search, selection, clipboard, sorting, result views, launch shortcuts, panels, paging, AI settings, geometry and bundle icons passed.\n",
+    fputs("Native Windows search, selection, clipboard, sorting, result views, launch shortcuts, panels, paging, AI settings, geometry, thumbnails and bundle icons passed.\n",
           use_msaa ? stdout : stderr);
     return 0;
 }
