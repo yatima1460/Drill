@@ -923,17 +923,18 @@ static void expect_grid_thumbnail(COLORREF color, bool portrait) {
     REQUIRE(width >= side && height >= side);
     ULONGLONG deadline = GetTickCount64() + 12000;
     unsigned stable = 0;
+    COLORREF center, before, after, above, below, background, translucent;
     do {
         HDC dc = GetDC(list);
         REQUIRE(dc);
         int x = rect.left + width / 2, y = rect.top + height / 2;
-        COLORREF center = GetPixel(dc, x, y);
-        COLORREF before = GetPixel(dc, x - width / 3, y);
-        COLORREF after = GetPixel(dc, x + width / 3, y);
-        COLORREF above = GetPixel(dc, x, y - height / 3);
-        COLORREF below = GetPixel(dc, x, y + height / 3);
-        COLORREF background = GetPixel(dc, x - width / 3, y - height / 3);
-        COLORREF translucent = GetPixel(dc, x, y + height * 3 / 16);
+        center = GetPixel(dc, x, y);
+        before = GetPixel(dc, x - width / 3, y);
+        after = GetPixel(dc, x + width / 3, y);
+        above = GetPixel(dc, x, y - height / 3);
+        below = GetPixel(dc, x, y + height / 3);
+        background = GetPixel(dc, x - width / 3, y - height / 3);
+        translucent = GetPixel(dc, x, y + height * 3 / 16);
         ReleaseDC(list, dc);
         bool alpha_matches = portrait ||
             (abs(2 * GetRValue(translucent) - GetRValue(color) - GetRValue(background)) <= 4 &&
@@ -948,6 +949,12 @@ static void expect_grid_thumbnail(COLORREF color, bool portrait) {
             stable = 0;
         }
     } while (retry(deadline));
+    RECT final = grid_icon_rect();
+    fprintf(stderr, "Grid icon bounds (%ld,%ld,%ld,%ld), final (%ld,%ld,%ld,%ld), DPI side %d.\n",
+            rect.left, rect.top, rect.right, rect.bottom, final.left, final.top, final.right, final.bottom, side);
+    fprintf(stderr, "COLORREF expected %08lx; center %08lx, left %08lx, right %08lx, above %08lx, "
+            "below %08lx, background %08lx, translucent %08lx.\n",
+            color, center, before, after, above, below, background, translucent);
     fail("96-pixel thumbnail and transparent aspect-fit padding");
 }
 
