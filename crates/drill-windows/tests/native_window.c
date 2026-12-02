@@ -305,9 +305,21 @@ static void wait_for_focus(HWND expected) {
 }
 
 static void send_events(INPUT *events, UINT count) {
+    // User32 can briefly report no foreground window during activation.
+    // Retry an absent or stale handle, but fail immediately for another owner.
+    ULONGLONG deadline = GetTickCount64() + 1000;
+    HWND foreground;
     DWORD pid = 0;
-    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
-    REQUIRE(pid == app.dwProcessId);
+    do {
+        foreground = GetForegroundWindow();
+        if (foreground && GetWindowThreadProcessId(foreground, &pid)) break;
+        pid = 0;
+    } while (retry(deadline));
+    if (pid != app.dwProcessId) {
+        fprintf(stderr, "Foreground window %p belongs to process %lu; expected Drill process %lu\n",
+                (void *)foreground, pid, app.dwProcessId);
+        fail("foreground was unavailable to receive input");
+    }
     REQUIRE(SendInput(count, events, sizeof(INPUT)) == count);
 }
 
