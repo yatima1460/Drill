@@ -210,16 +210,8 @@ static HICON request_shell_icon(DrillWinIcons *icons, uint64_t id, const WCHAR *
     return NULL;
 }
 
-static void premultiplied_pixel(uint8_t *pixel, const uint8_t *rgba) {
-    unsigned alpha = rgba[3];
-    pixel[0] = (uint8_t)((rgba[2] * alpha + 127) / 255);
-    pixel[1] = (uint8_t)((rgba[1] * alpha + 127) / 255);
-    pixel[2] = (uint8_t)((rgba[0] * alpha + 127) / 255);
-    pixel[3] = (uint8_t)alpha;
-}
-
-// Average the source area in premultiplied space to preserve transparency
-// when shrinking a thumbnail into a compact view or scaling it for DPI.
+// Weight color by alpha so transparent neighbors do not tint the thumbnail.
+// Return straight BGRA because the image list premultiplies while drawing.
 static void scaled_pixel(uint8_t *pixel, const uint8_t *rgba, int source, int side, int x, int y) {
     int left = x * source, right = left + source;
     int top = y * source, bottom = top + source;
@@ -236,8 +228,7 @@ static void scaled_pixel(uint8_t *pixel, const uint8_t *rgba, int source, int si
     }
     unsigned area = (unsigned)(source * source);
     pixel[3] = (uint8_t)((alpha + area / 2) / area);
-    unsigned divisor = area * 255;
-    for (int i = 0; i < 3; ++i) pixel[i] = (uint8_t)((colors[i] + divisor / 2) / divisor);
+    for (int i = 0; i < 3; ++i) pixel[i] = alpha ? (uint8_t)((colors[i] + alpha / 2) / alpha) : 0;
 }
 
 static HICON rgba_result_icon(const uint8_t *rgba, int source, int side) {
@@ -254,11 +245,17 @@ static HICON rgba_result_icon(const uint8_t *rgba, int source, int side) {
     // CreateBitmap pads each monochrome scan line to a 16-bit boundary.
     BYTE mask_bits[MAX_ICON_SIDE * MAX_ICON_SIDE / 8] = {0};
     int mask_stride = (side + 15) / 16 * 2;
-    // CreateIconIndirect expects premultiplied BGRA pixels.
     for (int y = 0; y < side; ++y) {
         for (int x = 0; x < side; ++x, pixels += 4) {
-            if (source == side) premultiplied_pixel(pixels, rgba + 4 * (y * side + x));
-            else scaled_pixel(pixels, rgba, source, side, x, y);
+            if (source == side) {
+                const uint8_t *sample = rgba + 4 * (y * side + x);
+                pixels[0] = sample[2];
+                pixels[1] = sample[1];
+                pixels[2] = sample[0];
+                pixels[3] = sample[3];
+            } else {
+                scaled_pixel(pixels, rgba, source, side, x, y);
+            }
             if (!pixels[3]) mask_bits[y * mask_stride + x / 8] |= (BYTE)(0x80 >> (x % 8));
         }
     }
