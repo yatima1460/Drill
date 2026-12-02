@@ -120,9 +120,11 @@ pub fn decode(path: &Path, is_current: impl Fn() -> bool) -> Option<Vec<u8>> {
 /// Classify a search result without opening its path.
 pub fn supports_thumbnail(path: &Path, directory: bool) -> bool {
     !directory
-        && path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        && path.extension().is_some_and(|ext| {
+            ["png", "jpg", "jpeg", "jfif"]
+                .into_iter()
+                .any(|supported| ext.eq_ignore_ascii_case(supported))
+        })
 }
 
 /// Decode a resident image into 96 by 96 RGBA pixels on a background worker.
@@ -281,10 +283,13 @@ mod tests {
 
     #[test]
     fn classifies_thumbnail_files_without_opening_them() {
-        assert!(supports_thumbnail(Path::new("missing.PnG"), false));
-        assert!(!supports_thumbnail(Path::new("folder.png"), true));
+        for name in ["missing.PnG", "missing.JPG", "missing.JpEg", "missing.JFIF"] {
+            let path = Path::new(name);
+            assert!(supports_thumbnail(path, false));
+            assert!(!supports_thumbnail(path, true));
+        }
         assert!(!supports_thumbnail(Path::new("document"), false));
-        assert!(!supports_thumbnail(Path::new("document.txt"), false));
+        assert!(!supports_thumbnail(Path::new("photo.jpg.txt"), false));
     }
 
     #[test]
@@ -311,5 +316,22 @@ mod tests {
             .set_len(MAX_THUMBNAIL_FILE as u64 + 1)
             .unwrap();
         assert!(decode_thumbnail(&path, || true).is_none());
+    }
+
+    #[test]
+    fn decodes_a_local_progressive_jpeg() {
+        let directory = crate::test_directory::private_temp_dir();
+        let path = directory.path().canonicalize().unwrap().join("Photo.JpEg");
+        let fixture =
+            include_bytes!("../../../tools/exe-icon-wasm/tests/fixtures/thumbnail-progressive.jpg");
+        std::fs::write(&path, fixture).unwrap();
+        let rgba = decode_thumbnail(&path, || true).expect("resident progressive JPEG thumbnail");
+        assert_eq!(rgba.len(), THUMBNAIL_BYTES);
+        let pixels = rgba.as_chunks::<4>().0;
+        assert_eq!(pixels[0], [0; 4]);
+        let red = pixels[48 * 96 + 36];
+        let blue = pixels[48 * 96 + 60];
+        assert!(red[0] > 200 && red[2] < 60 && red[3] == 255, "{red:?}");
+        assert!(blue[0] < 60 && blue[2] > 200 && blue[3] == 255, "{blue:?}");
     }
 }
