@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
-image = { version = "0.25.10", default-features = false, features = ["ico", "png"] }
+image = { version = "0.25.10", default-features = false, features = ["ico", "jpeg", "png"] }
 
 [profile.release]
 opt-level = "s"

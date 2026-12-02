@@ -111,12 +111,18 @@ mod tests {
 
     #[test]
     fn snapshots_decode_to_a_fixed_thumbnail_inside_the_guest() {
-        let png = include_bytes!("../../../src/assets/drill-macos.png");
         let decoder = Decoder::new().unwrap();
-        let result = decoder.decode(png, "decode_thumbnail").unwrap();
-        assert_eq!(result.len(), THUMBNAIL_BYTES);
-        assert!(result.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
-        assert!(decoder.decode(&png[..100], "decode_thumbnail").is_none());
+        for bytes in [
+            &include_bytes!("../../../src/assets/drill-macos.png")[..],
+            &include_bytes!(
+                "../../../tools/exe-icon-wasm/tests/fixtures/thumbnail-progressive.jpg"
+            )[..],
+        ] {
+            let result = decoder.decode(bytes, "decode_thumbnail").unwrap();
+            assert_eq!(result.len(), THUMBNAIL_BYTES);
+            assert!(result.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
+            assert!(decoder.decode(&bytes[..100], "decode_thumbnail").is_none());
+        }
     }
 
     #[test]

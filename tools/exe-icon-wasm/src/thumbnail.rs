@@ -12,7 +12,7 @@ pub(super) fn extract(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
-    if reader.format() != Some(ImageFormat::Png) {
+    if !matches!(reader.format(), Some(ImageFormat::Jpeg | ImageFormat::Png)) {
         return None;
     }
 
@@ -98,11 +98,41 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder};
+    use image::{
+        codecs::{jpeg::JpegEncoder, png::PngEncoder},
+        ExtendedColorType, ImageEncoder,
+    };
 
     // TIFF header and one EXIF IFD entry: orientation 6 (rotate 90° clockwise).
     const ROTATE_90_EXIF: &[u8] =
         b"II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00";
+    const PROGRESSIVE_JPEG: &[u8] = include_bytes!("../tests/fixtures/thumbnail-progressive.jpg");
+
+    fn two_color_jpeg(exif: &[u8]) -> Vec<u8> {
+        let row = [[255, 0, 0]; 16]
+            .into_iter()
+            .chain([[0, 0, 255]; 16])
+            .flatten()
+            .collect::<Vec<_>>();
+        let mut bytes = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut bytes);
+        encoder.set_exif_metadata(exif.to_vec()).unwrap();
+        encoder
+            .write_image(&row.repeat(16), 32, 16, ExtendedColorType::Rgb8)
+            .unwrap();
+        bytes
+    }
+
+    fn assert_primary_color(pixel: Rgba<u8>, channel: usize) {
+        assert_eq!(pixel[3], 255);
+        for (index, &value) in pixel.0[..3].iter().enumerate() {
+            assert!(if index == channel {
+                value >= 250
+            } else {
+                value <= 5
+            });
+        }
+    }
 
     fn png(width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -194,6 +224,43 @@ mod tests {
         assert_eq!(output.get_pixel(0, 48).0, [0; 4]);
         assert_eq!(output.get_pixel(48, 0).0, [255, 0, 0, 255]);
         assert_eq!(output.get_pixel(48, 95).0, [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn fits_baseline_and_progressive_jpeg() {
+        let baseline = two_color_jpeg(&[]);
+        for input in [&baseline[..], PROGRESSIVE_JPEG] {
+            let tile = RgbaImage::from_raw(SIDE, SIDE, extract(input).unwrap()).unwrap();
+            assert_eq!(tile.get_pixel(48, 23).0, [0; 4]);
+            assert_primary_color(*tile.get_pixel(8, 48), 0);
+            assert_primary_color(*tile.get_pixel(88, 48), 2);
+        }
+    }
+
+    #[test]
+    fn honors_jpeg_exif_orientation() {
+        let tile = extract(&two_color_jpeg(ROTATE_90_EXIF)).unwrap();
+        let tile = RgbaImage::from_raw(SIDE, SIDE, tile).unwrap();
+        assert_eq!(tile.get_pixel(23, 48).0, [0; 4]);
+        assert_primary_color(*tile.get_pixel(48, 8), 0);
+        assert_primary_color(*tile.get_pixel(48, 88), 2);
+    }
+
+    #[test]
+    fn rejects_invalid_truncated_and_oversized_jpeg() {
+        assert!(extract(b"\xff\xd8\xff malformed").is_none());
+        assert!(extract(&PROGRESSIVE_JPEG[..100]).is_none());
+
+        let mut bytes = Vec::new();
+        JpegEncoder::new(&mut bytes)
+            .write_image(
+                &vec![0; MAX_DIMENSION as usize + 1],
+                MAX_DIMENSION + 1,
+                1,
+                ExtendedColorType::L8,
+            )
+            .unwrap();
+        assert!(extract(&bytes).is_none());
     }
 
     #[test]
