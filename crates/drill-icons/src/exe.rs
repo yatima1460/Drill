@@ -8,7 +8,9 @@ const PE_FUEL: u64 = 80_000_000;
 const ICNS_FUEL: u64 = 400_000_000;
 const GIF_FUEL: u64 = 6_000_000_000;
 // A 12.6 MP RGBA PNG used 4.31 billion fuel on the bundled decoder.
-const THUMBNAIL_FUEL: u64 = 6_000_000_000;
+const PNG_THUMBNAIL_FUEL: u64 = 6_000_000_000;
+// A 15.9 MP progressive JPEG used 13.23 billion fuel.
+const JPEG_THUMBNAIL_FUEL: u64 = 16_000_000_000;
 pub(super) const THUMBNAIL_BYTES: usize = 96 * 96 * 4;
 
 pub(super) struct Decoder {
@@ -26,7 +28,10 @@ impl Decoder {
     pub(super) fn decode(&self, bytes: &[u8], export: &'static str) -> Option<Vec<u8>> {
         let (memory_limit, fuel) = match export {
             "decode_gif" => (128 << 20, GIF_FUEL),
-            "decode_thumbnail" => (160 << 20, THUMBNAIL_FUEL),
+            "decode_thumbnail" if bytes.starts_with(&[0xff, 0xd8, 0xff]) => {
+                (160 << 20, JPEG_THUMBNAIL_FUEL)
+            }
+            "decode_thumbnail" => (160 << 20, PNG_THUMBNAIL_FUEL),
             "decode_icns" => (64 << 20, ICNS_FUEL),
             _ => (64 << 20, PE_FUEL),
         };
