@@ -1,6 +1,6 @@
 cask "drill" do
-  version "2.0.0,46757335197-1"
-  sha256 "16983d4c1558b9eac655d553ff46e56d1d8c597f5b89dde33e8401890ff96ae1"
+  version "2.0.0,46852330334-1"
+  sha256 "568a09704baa75a18ab3a2f2d9bbdd98bc2444900797b465e84ca7f8c8a14cd3"
 
   url "https://github.com/yatima1460/Drill/releases/download/rust-release-#{version.csv.second}/Drill-macos-arm64.dmg"
   name "Drill"
