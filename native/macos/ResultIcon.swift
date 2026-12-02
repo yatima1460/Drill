@@ -4,6 +4,20 @@ import QuickLookThumbnailing
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum ResultArtworkSize: Int, Sendable {
+    case compact = 32
+    case grid = 96
+
+    var points: CGFloat { CGFloat(rawValue) }
+
+    func thumbnailRequest(at url: URL, type: UTType) -> QLThumbnailGenerator.Request {
+        let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: points, height: points),
+                                                   scale: 2, representationTypes: .thumbnail)
+        request.contentType = type
+        return request
+    }
+}
+
 struct ThumbnailVersion: Equatable {
     let type: UTType
     let size: UInt64?
@@ -52,7 +66,7 @@ private struct IconArtwork {
 }
 
 private enum IconRequest: Equatable {
-    case photosLibrary
+    case photosLibrary(ResultArtworkSize)
     case file(FileIconRequest)
 
     var thumbnailVersion: ThumbnailVersion? {
@@ -67,7 +81,8 @@ private struct FileIconRequest: Equatable {
     let isDirectory: Bool
     let embeddedExtension: String?
     let enabled: Bool
-    var thumbnailVersion: ThumbnailVersion?
+    let thumbnailVersion: ThumbnailVersion?
+    let artworkSize: ResultArtworkSize
 }
 
 private final class IconRead: Operation, @unchecked Sendable {
@@ -90,9 +105,9 @@ private final class IconRead: Operation, @unchecked Sendable {
         guard !isCancelled else { return }
         let artwork = autoreleasepool {
             switch request {
-            case .photosLibrary:
+            case let .photosLibrary(size):
                 let type = UTType("com.apple.photos.library") ?? .package
-                let image = resultIconBitmap(NSWorkspace.shared.icon(for: type))
+                let image = resultIconBitmap(NSWorkspace.shared.icon(for: type), size: size)
                 return IconArtwork(image: image, availability: .unavailable)
             case let .file(file):
                 return fileArtwork(for: file)
@@ -136,7 +151,7 @@ private final class IconRead: Operation, @unchecked Sendable {
         if case .dataless = availability { return typeIcon(for: request) }
         if let preview = request.thumbnailVersion {
             if preview.type != .gif, case .localFile = availability, let path = String(data: request.path, encoding: .utf8),
-               let thumbnail = thumbnail(at: path, type: preview.type) { return thumbnail }
+               let thumbnail = thumbnail(at: path, type: preview.type, size: request.artworkSize) { return thumbnail }
             return typeIcon(for: request)
         }
         if request.embeddedExtension != nil {
@@ -147,7 +162,7 @@ private final class IconRead: Operation, @unchecked Sendable {
         switch availability {
         case .localFile, .localDirectory:
             guard let path = String(data: request.path, encoding: .utf8) else { return nil }
-            return resultIconBitmap(NSWorkspace.shared.icon(forFile: path))
+            return resultIconBitmap(NSWorkspace.shared.icon(forFile: path), size: request.artworkSize)
         case .dataless, .unavailable:
             return nil
         }
@@ -162,7 +177,7 @@ private final class IconRead: Operation, @unchecked Sendable {
         } else {
             type = UTType(filenameExtension: request.fileExtension) ?? (request.embeddedExtension == nil ? .data : .executable)
         }
-        return resultIconBitmap(NSWorkspace.shared.icon(for: type))
+        return resultIconBitmap(NSWorkspace.shared.icon(for: type), size: request.artworkSize)
     }
 
     private func embeddedIcon(at path: Data) -> CGImage? {
@@ -181,13 +196,9 @@ private final class IconRead: Operation, @unchecked Sendable {
                        intent: .defaultIntent)
     }
 
-    private func thumbnail(at path: String, type: UTType) -> CGImage? {
+    private func thumbnail(at path: String, type: UTType, size: ResultArtworkSize) -> CGImage? {
         // Use the system thumbnail provider instead of parsing video in the icon worker.
-        let thumbnail = QLThumbnailGenerator.Request(
-            fileAt: URL(fileURLWithPath: path), size: CGSize(width: 32, height: 32),
-            scale: 2, representationTypes: .thumbnail
-        )
-        thumbnail.contentType = type
+        let thumbnail = size.thumbnailRequest(at: URL(fileURLWithPath: path), type: type)
         let generator = QLThumbnailGenerator.shared
         let ready = DispatchSemaphore(value: 0)
         let result = OSAllocatedUnfairLock(initialState: nil as CGImage?)
@@ -225,8 +236,8 @@ let inspectFileIconAvailability: @Sendable (Data) -> FileIconAvailability = { pa
     return .dataless(inICloud: inICloud)
 }
 
-func resultIconBitmap(_ image: NSImage) -> CGImage? {
-    let side = 64
+func resultIconBitmap(_ image: NSImage, size: ResultArtworkSize = .compact) -> CGImage? {
+    let side = size.rawValue * 2
     guard let bitmap = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
                                  bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -241,6 +252,7 @@ func resultIconBitmap(_ image: NSImage) -> CGImage? {
 
 struct ResultIcon: View {
     let row: SearchRow
+    var size: ResultArtworkSize = .compact
     var inspect: @Sendable (Data) -> FileIconAvailability = inspectFileIconAvailability
     var reduceMotionOverride: Bool?
     var decodeGIF: @Sendable (Data) -> AnimatedIcon? = { AnimatedIcon.decodeGIF($0) }
@@ -264,14 +276,15 @@ struct ResultIcon: View {
     private var request: IconRequest {
         let name = row.name.lowercased()
         if row.isDirectory, name.hasSuffix(".photoslibrary"), name != ".photoslibrary" {
-            return .photosLibrary
+            return .photosLibrary(size)
         }
         let embedded = name.hasSuffix(".exe") ? "exe" : name.hasSuffix(".appimage") ? "appimage" : nil
         return .file(FileIconRequest(
             path: row.path, fileExtension: embedded ?? (name as NSString).pathExtension,
             isDirectory: row.isDirectory, embeddedExtension: embedded,
             enabled: embedded == "exe" ? showExeIcons : embedded == "appimage" && showAppImageIcons,
-            thumbnailVersion: embedded == nil ? row.thumbnailVersion : nil
+            thumbnailVersion: embedded == nil ? row.thumbnailVersion : nil,
+            artworkSize: size
         ))
     }
 
@@ -284,10 +297,12 @@ struct ResultIcon: View {
             } else if let image = artwork?.image {
                 Image(decorative: image, scale: 2).resizable().scaledToFit()
             } else {
-                Image(systemName: row.isDirectory ? "folder" : "doc").foregroundStyle(.secondary)
+                Image(systemName: row.isDirectory ? "folder" : "doc")
+                    .font(size == .grid ? .system(size: 64) : nil)
+                    .foregroundStyle(.secondary)
             }
         }
-        .frame(width: 32, height: 32)
+        .frame(width: size.points, height: size.points)
         .accessibilityHidden(true)
         Group {
             if let help = artwork?.availability.downloadHelp {

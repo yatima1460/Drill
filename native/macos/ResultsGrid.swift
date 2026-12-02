@@ -43,7 +43,10 @@ private final class NativeResultsGrid: NSCollectionView {
 
 private final class ResultTile: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("drill-result-tile")
-    private let nameField = NSTextField(labelWithString: "")
+    static let size = NSSize(width: 144, height: 152)
+    private static let inset: CGFloat = 8
+    private static let nameLines = 2
+    private let nameField = NSTextField(wrappingLabelWithString: "")
     private var icon: NSHostingView<ResultArtwork>?
     private static let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
 
@@ -54,13 +57,16 @@ private final class ResultTile: NSCollectionViewItem {
         nameField.translatesAutoresizingMaskIntoConstraints = false
         nameField.font = Self.font
         nameField.alignment = .center
-        nameField.lineBreakMode = .byTruncatingTail
+        nameField.maximumNumberOfLines = Self.nameLines
+        nameField.lineBreakMode = .byWordWrapping
+        nameField.cell?.truncatesLastVisibleLine = true
+        nameField.preferredMaxLayoutWidth = Self.size.width - Self.inset * 2
         nameField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.addSubview(nameField)
         NSLayoutConstraint.activate([
-            nameField.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 5),
-            nameField.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -5),
-            nameField.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
+            nameField.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Self.inset),
+            nameField.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Self.inset),
+            nameField.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -Self.inset),
         ])
         self.view = view
         textField = nameField
@@ -79,20 +85,28 @@ private final class ResultTile: NSCollectionViewItem {
         } else {
             nameField.stringValue = row.name
         }
+        // Measure the full label using the same width, wrapping and match highlights.
+        let visibleHeight = nameField.intrinsicContentSize.height
+        nameField.maximumNumberOfLines = 0
+        let fullHeight = nameField.intrinsicContentSize.height
+        nameField.maximumNumberOfLines = Self.nameLines
+        nameField.toolTip = fullHeight > visibleHeight ? nameField.stringValue : nil
         view.toolTip = row.displayPath
+        let artwork = ResultArtwork(row: row, defaults: defaults, size: .grid)
         if let icon {
             if icon.rootView.row?.hasSameIcon(as: row) != true {
-                icon.rootView = ResultArtwork(row: row, defaults: defaults)
+                icon.rootView = artwork
             }
         } else {
-            let icon = NSHostingView(rootView: ResultArtwork(row: row, defaults: defaults))
+            let icon = NSHostingView(rootView: artwork)
             icon.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(icon)
             NSLayoutConstraint.activate([
-                icon.topAnchor.constraint(equalTo: view.topAnchor, constant: 7),
+                icon.topAnchor.constraint(equalTo: view.topAnchor, constant: Self.inset),
                 icon.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-                icon.widthAnchor.constraint(equalToConstant: 32),
-                icon.heightAnchor.constraint(equalToConstant: 32),
+                icon.widthAnchor.constraint(equalToConstant: artwork.size.points),
+                icon.heightAnchor.constraint(equalToConstant: artwork.size.points),
+                nameField.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 4),
             ])
             self.icon = icon
         }
@@ -110,10 +124,10 @@ final class ResultsGrid: FlatResults, NSCollectionViewDataSource, NSCollectionVi
         scroll = resultScroll(document: grid)
         super.init(model: model, defaults: defaults)
         let layout = NSCollectionViewFlowLayout()
-        layout.itemSize = NSSize(width: 128, height: 66)
+        layout.itemSize = ResultTile.size
         layout.sectionInset = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
         layout.minimumInteritemSpacing = 8
-        layout.minimumLineSpacing = 6
+        layout.minimumLineSpacing = 8
         grid.collectionViewLayout = layout
         grid.autoresizingMask = .width
         grid.isSelectable = true
