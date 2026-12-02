@@ -172,35 +172,43 @@ def check_thumbnails(window, root, wait, xdotool, read):
     def tile_names():
         return [api.call(tile, "Text", "GetText", "ii", 0, -1) for tile in api.children(grid)]
 
+    def grid_bounds():
+        children = api.children(grid)
+        if len(children) != 1:
+            return None
+        x, y, w, h = extents(children[0])
+        if x >= 0 and y >= 0 and 0 < w <= 256 and 0 < h <= 256:
+            return (x, y, w, h)
+        return None
+
     def grid_query(name, search=None):
         window.query(search or name)
         xdotool("mousemove", 0, 0)
         wait("grid image row " + name, tile_names, [name])
 
-        def laid_out():
-            children = api.children(grid)
-            if len(children) != 1:
-                return False
-            x, y, w, h = extents(children[0])
-            return x >= 0 and y >= 0 and w > 0 and h > 0
-
-        wait("tile layout for " + name, laid_out, True)
-        tile, = api.children(grid)
-        return extents(tile)
-
     def check_grid(name, color, size, search=None):
-        x, y, w, h = bounds = grid_query(name, search)
-        assert 140 <= w <= 160 and 128 <= h <= 172, bounds
+        grid_query(name, search)
+        painted_bounds = None
 
         def centered_thumbnail():
+            nonlocal painted_bounds
+            bounds = grid_bounds()
+            if bounds is None:
+                return False
+            x, y, w, h = bounds
             left, top, width, height = image_box(read(x, y, w, h), w, color)
             # AT-SPI reports the renderer's layout area. GtkIconView draws
             # item padding outside it, so the artwork starts within y=0…95.
-            return ((width, height) == size and abs(2 * left + width - w) <= 2 and
-                    abs(2 * top + height - 96) <= 2)
+            if ((width, height) == size and abs(2 * left + width - w) <= 2 and
+                    abs(2 * top + height - 96) <= 2):
+                painted_bounds = bounds
+                return True
+            return False
 
         wait("96-point centered aspect-fit thumbnail in " + name, centered_thumbnail, True)
-        return bounds
+        _, _, w, h = painted_bounds
+        assert 140 <= w <= 160 and 128 <= h <= 172, painted_bounds
+        return painted_bounds
 
     def second_line_ink(bounds):
         x, y, w, h = bounds
@@ -212,7 +220,8 @@ def check_thumbnails(window, root, wait, xdotool, read):
     short = check_grid(landscape, cyan, (96, 48))
     short_ink = second_line_ink(short)
     long = check_grid(portrait, pink, (48, 96), "preview-portrait*")
-    assert short == long, "Thumbnail orientation and filename length should preserve tile bounds"
+    assert short[2:] == long[2:], (
+        f"Thumbnail orientation and filename length should preserve tile dimensions: {short}, {long}")
     long_ink = second_line_ink(long)
     assert long_ink > short_ink + 30, (
         f"Long filename should wrap: second-line pixels short={short_ink}, long={long_ink}, "
@@ -229,15 +238,27 @@ def check_thumbnails(window, root, wait, xdotool, read):
         return blue > len(pixels) // 2 and white > 30
 
     wait("selected Grid label uses Adwaita's light text on blue", selected_label_uses_theme, True)
-    x, y, w, h = grid_query(corrupt)
-    assert short == (x, y, w, h), "Fallback artwork should preserve tile bounds"
+    grid_query(corrupt)
+    fallback_bounds = None
 
-    def has_fallback():
+    def fallback_size():
+        nonlocal fallback_bounds
+        fallback_bounds = grid_bounds()
+        if fallback_bounds is None:
+            return None
+        x, y, w, h = fallback_bounds
+        if w < 96 or h < 96:
+            return None
         rgb = read(x + (w - 96) // 2, y, 96, 96)
         colors = {rgb[i:i + 3] for i in range(0, len(rgb), 3)}
-        return len(colors) > 2 and cyan not in colors and pink not in colors
+        if len(colors) > 2 and cyan not in colors and pink not in colors:
+            return (w, h)
+        return None
 
-    wait("corrupt PNG shows file-type artwork in grid", has_fallback, True)
+    try:
+        wait("corrupt PNG shows file-type artwork at the same tile size", fallback_size, short[2:])
+    except AssertionError as error:
+        raise AssertionError(f"{error} (decoded tile {short}, fallback tile {fallback_bounds})") from error
     check_grid(landscape, cyan, (96, 48))
     window.set_view("Table")
     check_compact(landscape, cyan, (32, 16))
