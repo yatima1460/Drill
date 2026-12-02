@@ -155,10 +155,13 @@ def check_thumbnails(window, root, wait, xdotool, read):
     def check_compact(name, color, expected):
         window.query(name)
         wait("compact image row " + name, window.names, [name])
-        x, _, _, _ = extents(window.table)
-        _, y, _, h = extents(window.cell(0))
-        wait("32-point thumbnail in " + name,
-             lambda: image_box(read(x, y, 42, h), 42, color)[2:], expected)
+
+        def compact_size():
+            x, _, _, _ = extents(window.table)
+            _, y, _, h = extents(window.cell(0))
+            return image_box(read(x, y, 42, h), 42, color)[2:]
+
+        wait("32-point thumbnail in " + name, compact_size, expected)
 
     check_compact(landscape, cyan, (32, 16))
     window.set_view("List")
@@ -173,6 +176,7 @@ def check_thumbnails(window, root, wait, xdotool, read):
         window.query(search or name)
         xdotool("mousemove", 0, 0)
         wait("grid image row " + name, tile_names, [name])
+
         def laid_out():
             children = api.children(grid)
             if len(children) != 1:
@@ -187,6 +191,7 @@ def check_thumbnails(window, root, wait, xdotool, read):
     def check_grid(name, color, size, search=None):
         x, y, w, h = bounds = grid_query(name, search)
         assert 140 <= w <= 160 and 128 <= h <= 172, bounds
+
         def centered_thumbnail():
             left, top, width, height = image_box(read(x, y, w, h), w, color)
             return ((width, height) == size and abs(2 * left + width - w) <= 2 and
