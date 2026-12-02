@@ -903,7 +903,7 @@ static void search_fixture(const WCHAR *query, int count) {
     selected(-1);
 }
 
-static RECT grid_icon_rect(void) {
+static RECT first_icon_rect(void) {
     // LVM_GETITEMRECT is a private control message. Its rectangle belongs
     // in the address space of the child process that owns the list view.
     RECT rect = {LVIR_ICON, 0, 0, 0};
@@ -923,11 +923,16 @@ static bool near_color(COLORREF pixel, COLORREF expected, int tolerance) {
            abs(GetBValue(pixel) - GetBValue(expected)) <= tolerance;
 }
 
-static void expect_grid_thumbnail(COLORREF left, COLORREF right, bool portrait, bool half_alpha, int tolerance) {
-    RECT rect = grid_icon_rect();
+static void expect_thumbnail_pixels(int logical_side, COLORREF left, COLORREF right,
+                                    bool portrait, bool half_alpha, int tolerance) {
+    RECT rect = first_icon_rect();
     int width = rect.right - rect.left, height = rect.bottom - rect.top;
-    int side = MulDiv(96, (int)GetDpiForWindow(list), 96);
-    REQUIRE(width >= side && height >= side);
+    int side = MulDiv(logical_side, (int)GetDpiForWindow(list), 96);
+    if (width < side || height < side) {
+        fprintf(stderr, "Thumbnail bounds (%ld,%ld,%ld,%ld) are smaller than the %d-pixel artwork.\n",
+                rect.left, rect.top, rect.right, rect.bottom, side);
+        fail("thumbnail dimensions");
+    }
     ULONGLONG deadline = GetTickCount64() + 12000;
     unsigned stable = 0;
     COLORREF center, before, after, above, below, background, translucent;
@@ -966,13 +971,13 @@ static void expect_grid_thumbnail(COLORREF left, COLORREF right, bool portrait, 
             stable = 0;
         }
     } while (retry(deadline));
-    RECT final = grid_icon_rect();
-    fprintf(stderr, "Grid icon bounds (%ld,%ld,%ld,%ld), final (%ld,%ld,%ld,%ld), DPI side %d.\n",
+    RECT final = first_icon_rect();
+    fprintf(stderr, "Thumbnail bounds (%ld,%ld,%ld,%ld), final (%ld,%ld,%ld,%ld), DPI side %d.\n",
             rect.left, rect.top, rect.right, rect.bottom, final.left, final.top, final.right, final.bottom, side);
     fprintf(stderr, "COLORREF expected left %08lx and right %08lx; center %08lx, left %08lx, right %08lx, above %08lx, "
             "below %08lx, background %08lx, translucent %08lx.\n",
             left, right, center, before, after, above, below, background, translucent);
-    fail("96-pixel thumbnail and transparent aspect-fit padding");
+    fail("thumbnail artwork and transparent aspect-fit padding");
 }
 
 static void check_grid_repaints(int limit, bool available) {
@@ -1085,19 +1090,19 @@ static void test_thumbnails(void) {
     REQUIRE(LOWORD(spacing) == stride && HIWORD(spacing) == stride);
     COLORREF pink = RGB(217, 25, 197), cyan = RGB(31, 205, 231);
     // The pinned local-file reader requires native Windows volume information.
-    if (use_msaa) expect_grid_thumbnail(pink, pink, false, true, 0);
+    if (use_msaa) expect_thumbnail_pixels(96, pink, pink, false, true, 0);
 
     stage = "checking progressive JPEG thumbnail after replacing the query";
     search_fixture(names[JPEG], 1);
-    if (use_msaa) expect_grid_thumbnail(RGB(255, 0, 0), RGB(0, 0, 255), false, false, 5);
+    if (use_msaa) expect_thumbnail_pixels(96, RGB(255, 0, 0), RGB(0, 0, 255), false, false, 5);
 
     stage = "checking portrait thumbnail after replacing the query";
     search_fixture(names[PORTRAIT], 1);
-    if (use_msaa) expect_grid_thumbnail(cyan, cyan, true, false, 0);
+    if (use_msaa) expect_thumbnail_pixels(96, cyan, cyan, true, false, 0);
 
     stage = "checking the compact table reuses the portrait thumbnail";
     select_view(0);
-    if (use_msaa) expect_icon(cyan, true);
+    if (use_msaa) expect_thumbnail_pixels(32, cyan, cyan, true, false, 0);
 
     stage = "checking corrupt image fallback in the compact table";
     search_fixture(names[CORRUPT], 1);
