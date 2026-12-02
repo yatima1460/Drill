@@ -15,7 +15,7 @@ typedef char DrillPathChar;
  * be copied before a model mutation or a nested menu/dialog event loop. */
 typedef struct DrillModel DrillModel;
 typedef struct {
-    uint64_t revision, icon_revision;
+    uint64_t revision, icon_revision; /* icon_revision covers icons and thumbnails */
     size_t count;
     int64_t selected_index; /* -1 means no selection */
     const char *status;
@@ -26,6 +26,7 @@ typedef struct {
     const char *cells[4]; /* UTF-8 Name, parent Path, Size, Date */
     const DrillPathChar *path; /* NUL-terminated original filename encoding */
     bool directory, registered_app, app_bundle;
+    bool image_thumbnail; /* Candidate for an asynchronous image preview */
     const char *desktop_id; /* registered GIO desktop ID, otherwise NULL */
 } DrillRow;
 typedef struct {
@@ -58,6 +59,10 @@ bool drill_tree_node(const DrillModel *, size_t index, DrillTreeNode *out);
 bool drill_tree_row_node(const DrillModel *, size_t insertion_index, DrillTreeNode *out);
 /* 32x32 straight RGBA. 1 ready, 0 pending, -1 use platform fallback. */
 int drill_embedded_icon(DrillModel *, uint64_t id, bool exe, bool appimage, uint8_t rgba[4096]);
+#define DRILL_THUMBNAIL_SIDE 96
+#define DRILL_THUMBNAIL_BYTES (DRILL_THUMBNAIL_SIDE * DRILL_THUMBNAIL_SIDE * 4)
+/* 96x96 straight RGBA. 1 ready, 0 pending, -1 use platform fallback. */
+int drill_thumbnail(DrillModel *, uint64_t id, uint8_t rgba[DRILL_THUMBNAIL_BYTES]);
 /* Implemented by the target SDK adapter. Model remains owned by Rust. */
 int drill_native_run(DrillModel *);
 #endif

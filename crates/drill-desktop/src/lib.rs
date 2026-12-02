@@ -64,6 +64,7 @@ struct DrillRow {
     directory: bool,
     registered_app: bool,
     app_bundle: bool,
+    image_thumbnail: bool,
     desktop_id: *const c_char,
 }
 
@@ -230,14 +231,34 @@ unsafe extern "C" fn drill_embedded_icon(
     if rgba.is_null() {
         return -1;
     }
-    match model
-        .icons
-        .request(&row.hit.entry.path, row.hit.entry.is_dir, exe, appimage)
-    {
-        IconResult::Ready(bytes) if bytes.len() == drill_icons::RGBA_BYTES => {
+    let entry = &row.hit.entry;
+    let result = model
+        .artwork
+        .embedded_icon(&entry.path, entry.is_dir, exe, appimage);
+    // SAFETY: the C caller supplies this fixed-size writable buffer.
+    unsafe { write_artwork(result, rgba, drill_icons::RGBA_BYTES) }
+}
+
+#[no_mangle]
+unsafe extern "C" fn drill_thumbnail(model: &mut Model, id: u64, rgba: *mut u8) -> c_int {
+    let Some(row) = model.rows.get(id) else {
+        return -1;
+    };
+    if rgba.is_null() {
+        return -1;
+    }
+    let entry = &row.hit.entry;
+    let result = model.artwork.thumbnail(&entry.path, entry.is_dir);
+    // SAFETY: the C caller supplies this fixed-size writable buffer.
+    unsafe { write_artwork(result, rgba, drill_icons::THUMBNAIL_BYTES) }
+}
+
+unsafe fn write_artwork(result: IconResult<'_>, rgba: *mut u8, size: usize) -> c_int {
+    match result {
+        IconResult::Ready(bytes) if bytes.len() == size => {
             // SAFETY: the caller provides the fixed-size output buffer defined
             // by the header; the source is a disjoint, verified RGBA image.
-            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), rgba, drill_icons::RGBA_BYTES) };
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), rgba, size) };
             1
         }
         IconResult::Pending => 0,
