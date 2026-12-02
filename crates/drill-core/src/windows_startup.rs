@@ -62,11 +62,41 @@ fn lookup(path: &Path, filter: FileFilter) -> Option<(PathBuf, Entry)> {
     ))
 }
 
+fn probe_filename(query: &SearchQuery, filter: FileFilter) -> Option<(String, MatchKind)> {
+    if let Some(filename) = query.executable_filename() {
+        return Some((filename.to_owned(), MatchKind::Exact));
+    }
+    let stem = query.plain_literal()?;
+    if !matches!(
+        stem,
+        "calc"
+            | "cmd"
+            | "control"
+            | "explorer"
+            | "mspaint"
+            | "msconfig"
+            | "mstsc"
+            | "notepad"
+            | "osk"
+            | "regedit"
+            | "snippingtool"
+            | "taskmgr"
+    ) {
+        return None;
+    }
+    let rank = if filter == FileFilter::WindowsExecutables {
+        MatchKind::Exact
+    } else {
+        MatchKind::Prefix
+    };
+    Some((format!("{stem}.exe"), rank))
+}
+
 /// Merges the ordinary search with an optional bounded set of direct system lookups.
 pub struct WindowsSearch {
     starting: Option<mpsc::Receiver<Search>>,
     walk: Option<Search>,
-    preview: Option<mpsc::Receiver<Entry>>,
+    preview: Option<mpsc::Receiver<(MatchKind, Entry)>>,
     cancel: Arc<AtomicBool>,
     paused: bool,
 }
@@ -106,10 +136,10 @@ impl WindowsSearch {
     ) -> Self {
         let (filter, cache) = walk_options;
         let eligible = !cancel.load(Ordering::Relaxed) && filter != FileFilter::MacBundles;
-        let probe = query
-            .executable_filename()
-            .filter(|_| eligible)
-            .and_then(|name| Some((name.to_owned(), permit()?)));
+        let probe = eligible
+            .then(|| probe_filename(&query, filter))
+            .flatten()
+            .and_then(|(filename, rank)| Some((filename, rank, permit()?)));
         let mut search = Self {
             starting: None,
             walk: None,
@@ -117,14 +147,18 @@ impl WindowsSearch {
             cancel: cancel.clone(),
             paused: false,
         };
-        let Some((filename, permit)) = probe else {
+        let Some((filename, rank, permit)) = probe else {
             let roots = discover(&cancel);
             search.walk = Some(Search::start_filtered_cached(
                 query, roots, cancel, filter, cache,
             ));
             return search;
         };
-        let paths = Arc::new(Mutex::new(PreviewPaths::default()));
+        let paths = Arc::new(PreviewPaths {
+            filename,
+            rank,
+            state: Mutex::default(),
+        });
         let (ready, starting) = mpsc::channel();
         let walk_cancel = cancel.clone();
         let walk_paths = paths.clone();
@@ -138,24 +172,24 @@ impl WindowsSearch {
         thread::spawn(move || {
             let _permit = permit;
             for dir in dirs() {
-                if cancel.load(Ordering::Relaxed) || paths.lock().unwrap().finished {
+                if cancel.load(Ordering::Relaxed) || paths.state.lock().unwrap().finished {
                     break;
                 }
-                let Some((key, entry)) = lookup(&dir.join(&filename), filter) else {
+                let Some((key, entry)) = lookup(&dir.join(&paths.filename), filter) else {
                     continue;
                 };
-                let mut state = paths.lock().unwrap();
+                let mut state = paths.state.lock().unwrap();
                 if cancel.load(Ordering::Relaxed) || state.finished {
                     break;
                 }
                 if !state.walked.contains(&key)
                     && state.early.insert(key)
-                    && send.send(entry).is_err()
+                    && send.send((paths.rank, entry)).is_err()
                 {
                     break;
                 }
             }
-            let mut state = paths.lock().unwrap();
+            let mut state = paths.state.lock().unwrap();
             state.finished = true;
             state.walked.clear();
         });
@@ -167,7 +201,7 @@ impl WindowsSearch {
     pub fn try_recv_hit(&mut self) -> Result<(MatchKind, Entry), mpsc::TryRecvError> {
         if let Some(rx) = &self.preview {
             match rx.try_recv() {
-                Ok(hit) => return Ok((MatchKind::Exact, hit)),
+                Ok(hit) => return Ok(hit),
                 Err(mpsc::TryRecvError::Disconnected) => self.preview = None,
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -183,7 +217,7 @@ impl WindowsSearch {
             // The full walk owns completion. A stalled optional location never keeps it alive.
             self.cancel.store(true, Ordering::Relaxed);
             if let Some(hit) = self.preview.as_ref().and_then(|rx| rx.try_recv().ok()) {
-                return Ok((MatchKind::Exact, hit));
+                return Ok(hit);
             }
             self.preview = None;
         }
@@ -232,6 +266,14 @@ mod tests {
         }
     }
 
+    fn remaining_ranks(scan: &mut WindowsSearch) -> Vec<(String, MatchKind)> {
+        let mut hits: Vec<_> = std::iter::from_fn(|| poll(|| scan.try_recv_hit()))
+            .map(|(rank, entry)| (entry.name, rank))
+            .collect();
+        hits.sort_unstable();
+        hits
+    }
+
     #[test]
     fn ordinary_searches_do_no_system_work() {
         let temp = crate::test_directory::private_temp_dir();
@@ -261,14 +303,15 @@ mod tests {
     }
 
     #[test]
-    fn executable_stems_and_patterns_use_the_normal_walk_in_both_modes() {
+    fn partial_stems_and_patterns_use_the_normal_walk_in_both_modes() {
         let fixture = crate::test_directory::private_temp_dir();
         for name in ["notepad.exe", "notepad.txt"] {
             fs::write(fixture.path().join(name), b"").unwrap();
         }
         for filter in [FileFilter::All, FileFilter::WindowsExecutables] {
             for (text, files_rank) in [
-                ("notepad", MatchKind::Prefix),
+                ("notep", MatchKind::Prefix),
+                ("fuzzy:notepad", MatchKind::Prefix),
                 ("glob:notepad.*", MatchKind::Partial),
                 (r"regex:^notepad\.", MatchKind::Partial),
             ] {
@@ -282,23 +325,58 @@ mod tests {
                     || panic!("looked up system directories"),
                     |_, _| panic!("inspected an executable"),
                 );
-                let executable_rank =
-                    if text == "notepad" && filter == FileFilter::WindowsExecutables {
-                        MatchKind::Exact
-                    } else {
-                        files_rank
-                    };
+                let executable_rank = match (text, filter) {
+                    ("fuzzy:notepad", FileFilter::WindowsExecutables) => MatchKind::Exact,
+                    _ => files_rank,
+                };
                 let mut expected = vec![("notepad.exe".to_owned(), executable_rank)];
                 if filter == FileFilter::All {
                     expected.push(("notepad.txt".to_owned(), files_rank));
                 }
-                let mut actual = Vec::new();
-                while let Some((rank, entry)) = poll(|| scan.try_recv_hit()) {
-                    actual.push((entry.name, rank));
-                }
-                actual.sort_unstable();
-                assert_eq!(actual, expected, "{text} in {filter:?}");
+                assert_eq!(remaining_ranks(&mut scan), expected, "{text} in {filter:?}");
             }
+        }
+    }
+
+    #[test]
+    fn notepad_stem_precedes_root_discovery_and_preserves_walk_ranks() {
+        let fixture = crate::test_directory::private_temp_dir();
+        let system = fixture.path().join("system");
+        fs::create_dir(&system).unwrap();
+        let expected = system.join("notepad.exe");
+        fs::write(&expected, b"").unwrap();
+        fs::write(system.join("notepad.txt"), b"").unwrap();
+        fs::write(system.join("notepad2.exe"), b"").unwrap();
+        for (filter, expected_rank) in [
+            (FileFilter::All, MatchKind::Prefix),
+            (FileFilter::WindowsExecutables, MatchKind::Exact),
+        ] {
+            let root = fixture.path().to_owned();
+            let walk_system = system.clone();
+            let probe_system = system.clone();
+            let (release, gate) = mpsc::channel();
+            let mut scan = WindowsSearch::start_with(
+                SearchQuery::parse("  NótePad  "),
+                token(),
+                (filter, None),
+                move |_| {
+                    gate.recv_timeout(TIMEOUT)
+                        .expect("first hit should precede discovery");
+                    vec![root, walk_system]
+                },
+                permit,
+                move || vec![probe_system.clone(), probe_system],
+                lookup,
+            );
+            let (rank, hit) = poll(|| scan.try_recv_hit()).unwrap();
+            assert_eq!((rank, &hit.path), (expected_rank, &expected));
+            release.send(()).unwrap();
+
+            let mut remaining = vec![("notepad2.exe".to_owned(), MatchKind::Prefix)];
+            if filter == FileFilter::All {
+                remaining.insert(0, ("notepad.txt".to_owned(), MatchKind::Prefix));
+            }
+            assert_eq!(remaining_ranks(&mut scan), remaining, "{filter:?}");
         }
     }
 
@@ -603,36 +681,29 @@ mod tests {
     #[test]
     #[ignore = "requires an installed Windows Notepad"]
     fn installed_notepad_stem_in_both_modes() {
-        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
-        let expected = fs::canonicalize(system.join("notepad.exe")).unwrap();
+        let expected: Vec<_> = system_dirs()
+            .into_iter()
+            .filter_map(|dir| fs::canonicalize(dir.join("notepad.exe")).ok())
+            .collect();
+        assert!(!expected.is_empty(), "could not locate Windows Notepad");
         for (filter, expected_rank) in [
             (FileFilter::All, MatchKind::Prefix),
             (FileFilter::WindowsExecutables, MatchKind::Exact),
         ] {
-            let root = system.clone();
-            let mut search = WindowsSearch::start_with(
-                SearchQuery::parse("notepad"),
-                token(),
-                (filter, None),
-                // Bound discovery to the installed system directory fixture.
-                move |_| vec![root],
-                || panic!("started a literal lookup for an executable stem"),
-                || panic!("looked up system directories"),
-                |_, _| panic!("inspected an executable"),
+            let start = Instant::now();
+            let mut search = WindowsSearch::start(SearchQuery::parse("notepad"), token(), filter);
+            let (elapsed, rank, hit) = std::iter::from_fn(|| poll(|| search.try_recv_hit()))
+                .map(|(rank, hit)| (start.elapsed(), rank, hit))
+                .find(|(_, _, hit)| {
+                    hit.name.eq_ignore_ascii_case("notepad.exe")
+                        && fs::canonicalize(&hit.path).is_ok_and(|path| expected.contains(&path))
+                })
+                .unwrap();
+            assert_eq!(rank, expected_rank, "{filter:?}");
+            eprintln!(
+                "{filter:?} first installed Notepad for bare query {elapsed:?}: {}",
+                hit.path.display()
             );
-            let mut matched = false;
-            while let Some((rank, hit)) = poll(|| search.try_recv_hit()) {
-                if hit.name.eq_ignore_ascii_case("notepad.exe")
-                    && fs::canonicalize(&hit.path)
-                        .as_ref()
-                        .is_ok_and(|path| path == &expected)
-                {
-                    assert_eq!(rank, expected_rank, "{filter:?}");
-                    assert!(!matched, "duplicate installed Notepad in {filter:?}");
-                    matched = true;
-                }
-            }
-            assert!(matched, "missing installed Notepad in {filter:?}");
         }
     }
 }

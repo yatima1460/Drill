@@ -293,18 +293,27 @@ fn entry_key(path: &Path) -> Option<PathBuf> {
     )
 }
 
-// Keep only a bounded window of ordinary exact hits while a system lookup is
-// outstanding. Once there are already many exact hits, the walk owns all new ones.
-#[derive(Default)]
 struct PreviewPaths {
+    filename: String,
+    rank: MatchKind,
+    state: Mutex<PreviewState>,
+}
+
+// Track a bounded window of ordinary hits for the probed filename while system
+// lookups are outstanding. After 32 distinct hits, only the walk sends new ones.
+#[derive(Default)]
+struct PreviewState {
     early: HashSet<PathBuf>,
     walked: HashSet<PathBuf>,
     finished: bool,
 }
 impl PreviewPaths {
-    fn admit_walk(shared: &Mutex<Self>, path: &Path) -> bool {
+    fn admit_walk(&self, rank: MatchKind, name: &str, path: &Path) -> bool {
+        if rank != self.rank || !drill_query::equivalent_filenames(name, &self.filename) {
+            return true;
+        }
         {
-            let state = shared.lock().unwrap();
+            let state = self.state.lock().unwrap();
             if state.finished && state.early.is_empty() {
                 return true;
             }
@@ -312,7 +321,7 @@ impl PreviewPaths {
         let Some(key) = entry_key(path) else {
             return true;
         };
-        let mut state = shared.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         let already_sent = state.early.remove(&key);
         if !state.finished {
             state.walked.insert(key);
@@ -473,7 +482,7 @@ struct ScanContext<'a> {
     filter: FileFilter,
     #[cfg(target_os = "macos")]
     root_policy: RootPolicy,
-    previews: Option<&'a Mutex<PreviewPaths>>,
+    previews: Option<&'a PreviewPaths>,
     discovery_sample: Option<&'a DiscoveryCache>,
     discovery_hints: Option<&'a DiscoveryHints>,
     tx: &'a mpsc::SyncSender<(MatchKind, Entry)>,
@@ -626,10 +635,9 @@ impl ScanContext<'_> {
             if let Some(sample) = self.discovery_sample {
                 sample.record(&path);
             }
-            if rank == MatchKind::Exact
-                && self
-                    .previews
-                    .is_some_and(|p| !PreviewPaths::admit_walk(p, &path))
+            if self
+                .previews
+                .is_some_and(|p| !p.admit_walk(rank, &name, &path))
             {
                 continue;
             }
@@ -862,7 +870,7 @@ impl Search {
         roots: Vec<PathBuf>,
         startup_cancel: Arc<AtomicBool>,
         filter: FileFilter,
-        previews: Option<Arc<Mutex<PreviewPaths>>>,
+        previews: Option<Arc<PreviewPaths>>,
         cache: Option<DiscoveryCache>,
     ) -> Self {
         Self::start_with_config(
@@ -883,7 +891,7 @@ impl Search {
         roots: Vec<PathBuf>,
         startup_cancel: Arc<AtomicBool>,
         filter: FileFilter,
-        previews: Option<Arc<Mutex<PreviewPaths>>>,
+        previews: Option<Arc<PreviewPaths>>,
         config: SearchConfig,
     ) -> Self {
         let SearchConfig {
