@@ -22,6 +22,6 @@ void drill_gtk_actions_open(DrillGtkActions *actions, const DrillRow *row);
 void drill_gtk_actions_popup(DrillGtkActions *actions, const DrillRow *row, GdkEvent *event);
 /* Caller owns the returned reference, if any. */
 GdkPixbuf *drill_gtk_row_icon(DrillGtkActions *actions, DrillModel *model,
-                             uint64_t id, const DrillRow *row);
+                             uint64_t id, const DrillRow *row, gboolean large);
 
 #endif

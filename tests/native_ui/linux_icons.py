@@ -3,7 +3,9 @@
 from pathlib import Path
 import shlex
 import shutil
+import struct
 import subprocess
+import zlib
 
 
 GREEN = bytes((0, 255, 0))
@@ -113,3 +115,107 @@ def check_icons(window, root, wait, xdotool):
     rendered(pe, exe_fallback)
     toggle("Show EXE icons")
     wait("restore displayed EXE", lambda: pixels() == EMBEDDED, True)
+    check_thumbnails(window, root, wait, xdotool, read)
+
+
+def write_png(path, width, height, color):
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data +
+                struct.pack(">I", zlib.crc32(tag + data)))
+
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" +
+                     chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+                     chunk(b"IDAT", zlib.compress((b"\x00" + color * width) * height)) +
+                     chunk(b"IEND", b""))
+
+
+def check_thumbnails(window, root, wait, xdotool, read):
+    landscape = "preview-landscape.PNG"
+    portrait = "preview-portrait-with-a-long-filename-to-exercise-two-lines.png"
+    corrupt = "preview-corrupt.png"
+    cyan, pink = bytes((0, 231, 211)), bytes((249, 21, 161))
+    write_png(root / landscape, 192, 96, cyan)
+    write_png(root / portrait, 96, 192, pink)
+    (root / corrupt).write_bytes((root / landscape).read_bytes()[:33])
+    api = window.desktop
+
+    def image_box(rgb, width, color):
+        points = [(i % width, i // width) for i in range(len(rgb) // 3)
+                  if rgb[i * 3:i * 3 + 3] == color]
+        if points:
+            xs, ys = zip(*points)
+            w, h = max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+            if len(points) == w * h:
+                return (min(xs), min(ys), w, h)
+        return (0, 0, 0, 0)
+
+    def extents(node):
+        return api.call(node, "Component", "GetExtents", "u", 0)
+
+    def check_compact(name, color, expected):
+        window.query(name)
+        wait("compact image row " + name, window.names, [name])
+        x, _, _, _ = extents(window.table)
+        _, y, _, h = extents(window.cell(0))
+        wait("32-point thumbnail in " + name,
+             lambda: image_box(read(x, y, 42, h), 42, color)[2:], expected)
+
+    check_compact(landscape, cyan, (32, 16))
+    window.set_view("List")
+    check_compact(portrait, pink, (16, 32))
+    window.set_view("Grid")
+    grid = api.widget(window.frame, "Search results grid", "Selection")
+
+    def tile_names():
+        return [api.call(tile, "Text", "GetText", "ii", 0, -1) for tile in api.children(grid)]
+
+    def grid_query(name, search=None):
+        window.query(search or name)
+        xdotool("mousemove", 0, 0)
+        wait("grid image row " + name, tile_names, [name])
+        def laid_out():
+            children = api.children(grid)
+            if len(children) != 1:
+                return False
+            x, y, w, h = extents(children[0])
+            return x >= 0 and y >= 0 and w > 0 and h > 0
+
+        wait("tile layout for " + name, laid_out, True)
+        tile, = api.children(grid)
+        return extents(tile)
+
+    def check_grid(name, color, size, search=None):
+        x, y, w, h = bounds = grid_query(name, search)
+        assert 140 <= w <= 160 and 128 <= h <= 172, bounds
+        def centered_thumbnail():
+            left, top, width, height = image_box(read(x, y, w, h), w, color)
+            return ((width, height) == size and abs(2 * left + width - w) <= 2 and
+                    abs(2 * top + height - 96) <= 2)
+
+        wait("96-point centered aspect-fit thumbnail in " + name, centered_thumbnail, True)
+        return bounds
+
+    def second_line_ink(bounds):
+        x, y, w, h = bounds
+        offset = (96 + h) // 2
+        rgb = read(x, y + offset, w, h - offset)
+        rows = (rgb[i:i + w * 3] for i in range(0, len(rgb), w * 3))
+        return sum(row[i:i + 3] != row[:3] for row in rows for i in range(0, len(row), 3))
+
+    short = check_grid(landscape, cyan, (96, 48))
+    short_ink = second_line_ink(short)
+    long = check_grid(portrait, pink, (48, 96), "preview-portrait*")
+    assert short == long, "Thumbnail orientation and filename length should preserve tile bounds"
+    assert second_line_ink(long) > short_ink + 30, "Long filename should wrap"
+    x, y, w, h = grid_query(corrupt)
+    assert short == (x, y, w, h), "Fallback artwork should preserve tile bounds"
+
+    def has_fallback():
+        rgb = read(x + (w - 96) // 2, y, 96, 96)
+        colors = {rgb[i:i + 3] for i in range(0, len(rgb), 3)}
+        return len(colors) > 2 and cyan not in colors and pink not in colors
+
+    wait("corrupt PNG shows file-type artwork in grid", has_fallback, True)
+    check_grid(landscape, cyan, (96, 48))
+    window.set_view("Table")
+    check_compact(landscape, cyan, (32, 16))

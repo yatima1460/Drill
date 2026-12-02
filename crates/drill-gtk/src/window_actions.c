@@ -489,9 +489,10 @@ static void theme_changed(GtkIconTheme *theme G_GNUC_UNUSED, gpointer data) {
     icons_changed(data);
 }
 
-GdkPixbuf *drill_gtk_row_icon(DrillGtkActions *actions, DrillModel *model, uint64_t id, const DrillRow *row) {
+GdkPixbuf *drill_gtk_row_icon(DrillGtkActions *actions, DrillModel *model, uint64_t id,
+                             const DrillRow *row, gboolean large) {
     return drill_gtk_icon_get(actions->icons, model, id, row, drill_gtk_exe_icons(actions->panels),
-                              drill_gtk_appimage_icons(actions->panels));
+                              drill_gtk_appimage_icons(actions->panels), large);
 }
 
 DrillGtkActions *drill_gtk_actions_new(GtkWindow *window, GtkWidget *search_entry, GtkWidget *results, DrillModel *model,

@@ -2,6 +2,7 @@
 #include "../../drill-query/ffi/DrillHighlight.h"
 
 enum { NODE_ID, NODE_ROW, NODE_NAME };
+enum { GRID_WIDTH = 144, GRID_LABEL_LINES = 2, GRID_LABEL_PADDING = 2 };
 
 typedef struct TreeEntry TreeEntry;
 
@@ -371,11 +372,11 @@ static void display_name(DrillGtkTable *table, GtkCellRenderer *text, const char
 }
 
 static void display_icon(DrillGtkTable *table, GtkCellRenderer *cell, uint64_t id,
-                         const DrillRow *row, gboolean synthetic) {
+                         const DrillRow *row, gboolean synthetic, gboolean large) {
     if (synthetic) {
         g_object_set(cell, "icon-name", "folder", "stock-size", GTK_ICON_SIZE_DND, NULL);
     } else {
-        GdkPixbuf *icon = row ? drill_gtk_row_icon(table->actions, table->model, id, row) : NULL;
+        GdkPixbuf *icon = row ? drill_gtk_row_icon(table->actions, table->model, id, row, large) : NULL;
         g_object_set(cell, "icon-name", NULL, "pixbuf", icon, NULL);
         g_clear_object(&icon);
     }
@@ -398,7 +399,7 @@ static void display_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell,
     g_object_set(cell, "cell-background-rgba", &table->alternate,
                  "cell-background-set", striped, NULL);
     if (GTK_IS_CELL_RENDERER_PIXBUF(cell)) {
-        display_icon(table, cell, id, found ? &row : NULL, hierarchy && !id);
+        display_icon(table, cell, id, found ? &row : NULL, hierarchy && !id, FALSE);
     } else {
         unsigned field = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(column), "drill-column"));
         if (field == 0) {
@@ -410,6 +411,57 @@ static void display_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell,
             g_object_set(cell, "text", found ? row.cells[field] : "", NULL);
         }
     }
+}
+
+// Retain GtkCellRendererText's complete name and attributes for GtkIconView's
+// accessibility while painting with Pango's two-line ellipsizing.
+typedef struct { GtkCellRendererText parent; } DrillGridLabel;
+typedef struct { GtkCellRendererTextClass parent; } DrillGridLabelClass;
+G_DEFINE_TYPE(DrillGridLabel, drill_grid_label, GTK_TYPE_CELL_RENDERER_TEXT)
+
+static void grid_label_render(GtkCellRenderer *cell, cairo_t *cr, GtkWidget *widget,
+                              const GdkRectangle *background G_GNUC_UNUSED,
+                              const GdkRectangle *area, GtkCellRendererState flags G_GNUC_UNUSED) {
+    g_autofree char *name = NULL;
+    PangoAttrList *attributes = NULL;
+    g_object_get(cell, "text", &name, "attributes", &attributes, NULL);
+    g_autoptr(PangoLayout) layout = gtk_widget_create_pango_layout(widget, name);
+    pango_layout_set_attributes(layout, attributes);
+    if (attributes)
+        pango_attr_list_unref(attributes);
+    pango_layout_set_single_paragraph_mode(layout, TRUE);
+    pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+    pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+    pango_layout_set_height(layout, -GRID_LABEL_LINES);
+    pango_layout_set_width(layout, MAX(1, area->width - 2 * GRID_LABEL_PADDING) * PANGO_SCALE);
+
+    cairo_save(cr);
+    gdk_cairo_rectangle(cr, area);
+    cairo_clip(cr);
+    gtk_render_layout(gtk_widget_get_style_context(widget), cr, area->x + GRID_LABEL_PADDING,
+                      area->y + GRID_LABEL_PADDING, layout);
+    cairo_restore(cr);
+}
+
+static void drill_grid_label_class_init(DrillGridLabelClass *klass) {
+    GTK_CELL_RENDERER_CLASS(klass)->render = grid_label_render;
+}
+
+static void drill_grid_label_init(DrillGridLabel *label) {
+    g_object_set(label, "alignment", PANGO_ALIGN_CENTER, "xalign", 0.5f, "yalign", 0.0f,
+                 "wrap-mode", PANGO_WRAP_WORD_CHAR, "wrap-width", GRID_WIDTH - 2 * GRID_LABEL_PADDING,
+                 "single-paragraph-mode", TRUE, NULL);
+    gtk_cell_renderer_set_padding(GTK_CELL_RENDERER(label), GRID_LABEL_PADDING, GRID_LABEL_PADDING);
+}
+
+static void grid_label_style(GtkWidget *grid, GtkCellRenderer *text) {
+    PangoContext *context = gtk_widget_get_pango_context(grid);
+    PangoFontMetrics *metrics = pango_context_get_metrics(context, NULL, NULL);
+    int line_height = PANGO_PIXELS_CEIL(pango_font_metrics_get_ascent(metrics) +
+                                        pango_font_metrics_get_descent(metrics));
+    pango_font_metrics_unref(metrics);
+    gtk_cell_renderer_set_fixed_size(text, GRID_WIDTH, GRID_LABEL_LINES * line_height + 2 * GRID_LABEL_PADDING);
 }
 
 static void grid_cell(GtkCellLayout *layout G_GNUC_UNUSED, GtkCellRenderer *cell,
@@ -424,7 +476,7 @@ static void grid_cell(GtkCellLayout *layout G_GNUC_UNUSED, GtkCellRenderer *cell
     // GtkIconView measures every tile. Start icon lookups and map match spans
     // only for visible tiles; both renderers have a fixed footprint.
     if (GTK_IS_CELL_RENDERER_PIXBUF(cell))
-        display_icon(table, cell, id, visible && found ? &row : NULL, FALSE);
+        display_icon(table, cell, id, visible && found ? &row : NULL, FALSE, TRUE);
     else
         display_name(table, cell, found ? row.cells[0] : "", visible && found ? &row : NULL);
 }
@@ -634,12 +686,16 @@ DrillGtkTable *drill_gtk_table_new(GtkTreeView *view, GtkWidget *entry,
     add_column(table, table->tree, 0, "Name", 300, 80);
     GtkCellLayout *grid = GTK_CELL_LAYOUT(table->grid);
     GtkCellRenderer *icon = gtk_cell_renderer_pixbuf_new();
-    GtkCellRenderer *text = gtk_cell_renderer_text_new();
+    GtkCellRenderer *text = g_object_new(drill_grid_label_get_type(), NULL);
     gtk_icon_view_set_selection_mode(table->grid, GTK_SELECTION_SINGLE);
-    gtk_icon_view_set_item_width(table->grid, 112);
-    gtk_cell_renderer_set_fixed_size(icon, 112, 42);
-    gtk_cell_renderer_set_fixed_size(text, 112, 22);
-    g_object_set(text, "xalign", 0.5f, "ellipsize", PANGO_ELLIPSIZE_END, NULL);
+    gtk_icon_view_set_item_width(table->grid, GRID_WIDTH);
+    gtk_icon_view_set_item_padding(table->grid, 3);
+    gtk_icon_view_set_spacing(table->grid, 4);
+    gtk_icon_view_set_row_spacing(table->grid, 6);
+    gtk_icon_view_set_column_spacing(table->grid, 6);
+    gtk_cell_renderer_set_fixed_size(icon, GRID_WIDTH, DRILL_THUMBNAIL_SIDE);
+    grid_label_style(GTK_WIDGET(table->grid), text);
+    g_signal_connect_object(table->grid, "style-updated", G_CALLBACK(grid_label_style), text, 0);
     gtk_cell_layout_pack_start(grid, icon, FALSE);
     gtk_cell_layout_pack_start(grid, text, FALSE);
     gtk_cell_layout_set_cell_data_func(grid, icon, grid_cell, table, NULL);

@@ -13,6 +13,6 @@ void drill_gtk_icon_cache_free(DrillGtkIcons *icons);
 // Both functions return owned references, or NULL when unavailable.
 GDesktopAppInfo *drill_gtk_registered_app(const char *desktop_id, const char *path);
 GdkPixbuf *drill_gtk_icon_get(DrillGtkIcons *cache, DrillModel *model, uint64_t id,
-                              const DrillRow *row, gboolean exe, gboolean appimage);
+                              const DrillRow *row, gboolean exe, gboolean appimage, gboolean large);
 
 #endif

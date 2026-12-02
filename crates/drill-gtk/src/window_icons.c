@@ -5,8 +5,8 @@ enum { ICON_SIZE = 32, CACHE_LIMIT = 512, MAX_LOOKUPS = 8 };
 
 typedef struct {
     uint64_t id;
-    GdkPixbuf *pixbuf;
-    gboolean wants_embedded, wants_native, exe, appimage;
+    GdkPixbuf *compact, *large;
+    gboolean wants_embedded, wants_native, wants_thumbnail, exe, appimage;
 } CachedIcon;
 
 struct DrillGtkIcons {
@@ -26,7 +26,8 @@ typedef struct {
 
 static void free_icon(gpointer data) {
     CachedIcon *icon = data;
-    g_clear_object(&icon->pixbuf);
+    g_clear_object(&icon->compact);
+    g_clear_object(&icon->large);
     g_free(icon);
 }
 
@@ -118,10 +119,23 @@ static GdkPixbuf *load_icon(GIcon *icon) {
     return info ? gtk_icon_info_load_icon(info, NULL) : NULL;
 }
 
-static GdkPixbuf *rgba_pixbuf(const void *pixels) {
-    g_autoptr(GBytes) bytes = g_bytes_new(pixels, ICON_SIZE * ICON_SIZE * 4);
-    return gdk_pixbuf_new_from_bytes(bytes, GDK_COLORSPACE_RGB, TRUE, 8,
-                                     ICON_SIZE, ICON_SIZE, ICON_SIZE * 4);
+static GdkPixbuf *rgba_pixbuf(const void *pixels, int side) {
+    g_autoptr(GBytes) bytes = g_bytes_new(pixels, side * side * 4);
+    return gdk_pixbuf_new_from_bytes(bytes, GDK_COLORSPACE_RGB, TRUE, 8, side, side, side * 4);
+}
+
+static GdkPixbuf *scale_icon(GdkPixbuf *image, int side) {
+    int width = gdk_pixbuf_get_width(image), height = gdk_pixbuf_get_height(image);
+    int longest = MAX(width, height);
+    return gdk_pixbuf_scale_simple(image, MAX(1, width * side / longest),
+                                   MAX(1, height * side / longest), GDK_INTERP_BILINEAR);
+}
+
+static void replace_icon(CachedIcon *icon, GdkPixbuf *compact, GdkPixbuf *large) {
+    g_clear_object(&icon->compact);
+    g_clear_object(&icon->large);
+    icon->compact = compact;
+    icon->large = large;
 }
 
 static void rectangle(guint32 pixels[ICON_SIZE][ICON_SIZE], int x, int y,
@@ -149,7 +163,7 @@ static GdkPixbuf *generic_glyph(Glyph glyph) {
         rectangle(pixels, 10, 12, 12, 2, 0x8d989fff);
         rectangle(pixels, 10, 17, 9, 2, 0x8d989fff);
     }
-    return rgba_pixbuf(pixels);
+    return rgba_pixbuf(pixels, ICON_SIZE);
 }
 
 static GdkPixbuf *type_icon(const DrillRow *row) {
@@ -182,10 +196,8 @@ static void finish_lookup(Lookup *lookup, GIcon *native) {
         g_autoptr(GdkPixbuf) pixels = load_icon(native);
         if (pixels && !cache->closed && cache->generation == lookup->generation) {
             CachedIcon *icon = g_hash_table_lookup(cache->by_id, &lookup->id);
-            if (icon) {
-                g_clear_object(&icon->pixbuf);
-                icon->pixbuf = g_steal_pointer(&pixels);
-            }
+            if (icon)
+                replace_icon(icon, g_steal_pointer(&pixels), NULL);
         }
     }
     if (!cache->closed) {
@@ -248,7 +260,7 @@ static gboolean executable_suffix(const char *suffix) {
 }
 
 GdkPixbuf *drill_gtk_icon_get(DrillGtkIcons *cache, DrillModel *model, uint64_t id,
-                              const DrillRow *row, gboolean exe, gboolean appimage) {
+                              const DrillRow *row, gboolean exe, gboolean appimage, gboolean large) {
     CachedIcon *icon = g_hash_table_lookup(cache->by_id, &id);
     gboolean needs_type = FALSE;
     if (!icon) {
@@ -261,7 +273,9 @@ GdkPixbuf *drill_gtk_icon_get(DrillGtkIcons *cache, DrillModel *model, uint64_t 
         const char *suffix = strrchr(row->path, '.');
         gboolean executable = executable_suffix(suffix);
         // Bundle artwork comes from the sandbox. A plain .app file uses its type.
-        icon->wants_native = !executable && (!suffix || g_ascii_strcasecmp(suffix, ".app") != 0);
+        icon->wants_thumbnail = row->image_thumbnail;
+        icon->wants_native = !row->image_thumbnail && !executable &&
+            (!suffix || g_ascii_strcasecmp(suffix, ".app") != 0);
         icon->wants_embedded = row->app_bundle || (executable && !row->directory);
         needs_type = TRUE;
         g_hash_table_insert(cache->by_id, &icon->id, icon);
@@ -282,20 +296,33 @@ GdkPixbuf *drill_gtk_icon_get(DrillGtkIcons *cache, DrillModel *model, uint64_t 
         icon = (!cache->closed && generation == cache->generation)
             ? g_hash_table_lookup(cache->by_id, &id) : NULL;
         cache_unref(cache);
-        if (!icon)
-            return pixels;
-        g_clear_object(&icon->pixbuf);
-        icon->pixbuf = pixels;
+        if (!icon) {
+            if (!large)
+                return pixels;
+            g_autoptr(GdkPixbuf) compact = pixels;
+            return scale_icon(compact, DRILL_THUMBNAIL_SIDE);
+        }
+        replace_icon(icon, pixels, NULL);
+    }
+    if (icon->wants_thumbnail) {
+        uint8_t rgba[DRILL_THUMBNAIL_BYTES];
+        int state = drill_thumbnail(model, id, rgba);
+        icon->wants_thumbnail = state == 0;
+        if (state == 1) {
+            GdkPixbuf *image = rgba_pixbuf(rgba, DRILL_THUMBNAIL_SIDE);
+            replace_icon(icon, scale_icon(image, ICON_SIZE), image);
+        }
     }
     if (icon->wants_embedded) {
         // All model borrows (including the filename above) have ended.
         uint8_t rgba[ICON_SIZE * ICON_SIZE * 4];
         int state = drill_embedded_icon(model, id, exe, appimage, rgba);
         icon->wants_embedded = state == 0;
-        if (state == 1) {
-            g_clear_object(&icon->pixbuf);
-            icon->pixbuf = rgba_pixbuf(rgba);
-        }
+        if (state == 1)
+            replace_icon(icon, rgba_pixbuf(rgba, ICON_SIZE), NULL);
     }
-    return icon->pixbuf ? g_object_ref(icon->pixbuf) : NULL;
+    if (large && !icon->large && icon->compact)
+        icon->large = scale_icon(icon->compact, DRILL_THUMBNAIL_SIDE);
+    GdkPixbuf *pixels = large ? icon->large : icon->compact;
+    return pixels ? g_object_ref(pixels) : NULL;
 }
