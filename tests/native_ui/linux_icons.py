@@ -1,4 +1,4 @@
-"""Verify GtkTreeView's visible icon pixels when embedded formats are toggled."""
+"""Verify GTK's visible thumbnails and embedded icon preferences."""
 
 from pathlib import Path
 import shlex
@@ -115,7 +115,8 @@ def check_icons(window, root, wait, xdotool):
     rendered(pe, exe_fallback)
     toggle("Show EXE icons")
     wait("restore displayed EXE", lambda: pixels() == EMBEDDED, True)
-    check_thumbnails(window, root, wait, xdotool, read)
+    jpeg_fixture = tools / "exe-icon-wasm/tests/fixtures/thumbnail-progressive.jpg"
+    check_thumbnails(window, root, wait, xdotool, read, jpeg_fixture)
 
 
 def write_png(path, width, height, color):
@@ -129,19 +130,21 @@ def write_png(path, width, height, color):
                      chunk(b"IEND", b""))
 
 
-def check_thumbnails(window, root, wait, xdotool, read):
+def check_thumbnails(window, root, wait, xdotool, read, jpeg_fixture):
     landscape = "wide.PNG"
+    jpeg = "preview.JPEG"
     portrait = "preview-portrait-with-a-long-filename-to-exercise-two-lines.png"
     corrupt = "preview-corrupt.png"
     cyan, pink = bytes((0, 231, 211)), bytes((249, 21, 161))
     write_png(root / landscape, 192, 96, cyan)
     write_png(root / portrait, 96, 192, pink)
+    shutil.copyfile(jpeg_fixture, root / jpeg)
     (root / corrupt).write_bytes((root / landscape).read_bytes()[:33])
     api = window.desktop
 
-    def image_box(rgb, width, color):
+    def image_box(rgb, width, matches):
         points = [(i % width, i // width) for i in range(len(rgb) // 3)
-                  if rgb[i * 3:i * 3 + 3] == color]
+                  if matches(rgb[i * 3:i * 3 + 3])]
         if points:
             xs, ys = zip(*points)
             w, h = max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
@@ -152,20 +155,28 @@ def check_thumbnails(window, root, wait, xdotool, read):
     def extents(node):
         return api.call(node, "Component", "GetExtents", "u", 0)
 
-    def check_compact(name, color, expected):
-        window.query(name)
+    def check_compact(name, matches, expected):
         wait("compact image row " + name, window.names, [name])
 
         def compact_size():
             x, _, _, _ = extents(window.table)
             _, y, _, h = extents(window.cell(0))
-            return image_box(read(x, y, 42, h), 42, color)[2:]
+            return image_box(read(x, y, 42, h), 42, matches)[2:]
 
         wait("32-point thumbnail in " + name, compact_size, expected)
 
-    check_compact(landscape, cyan, (32, 16))
+    def jpeg_pixel(pixel):
+        red, green, blue = pixel
+        # Accept the red and blue JPEG samples, including the blended seam.
+        return green < 30 and red + blue > 215
+
+    window.query(jpeg)
+    check_compact(jpeg, jpeg_pixel, (32, 16))
+    window.query(landscape)
+    check_compact(landscape, cyan.__eq__, (32, 16))
     window.set_view("List")
-    check_compact(portrait, pink, (16, 32))
+    window.query(portrait)
+    check_compact(portrait, pink.__eq__, (16, 32))
     window.set_view("Grid")
     grid = api.widget(window.frame, "Search results grid", "Selection")
 
@@ -186,7 +197,7 @@ def check_thumbnails(window, root, wait, xdotool, read):
         xdotool("mousemove", 0, 0)
         wait("grid image row " + name, tile_names, [name])
 
-    def check_grid(name, color, size, search=None):
+    def check_grid(name, matches, size, search=None):
         grid_query(name, search)
         painted_bounds = None
 
@@ -196,7 +207,7 @@ def check_thumbnails(window, root, wait, xdotool, read):
             if bounds is None:
                 return False
             x, y, w, h = bounds
-            left, top, width, height = image_box(read(x, y, w, h), w, color)
+            left, top, width, height = image_box(read(x, y, w, h), w, matches)
             # AT-SPI reports the renderer's layout area. GtkIconView draws
             # item padding outside it, so the artwork starts within y=0…95.
             if ((width, height) == size and abs(2 * left + width - w) <= 2 and
@@ -217,9 +228,9 @@ def check_thumbnails(window, root, wait, xdotool, read):
         rows = (rgb[i:i + w * 3] for i in range(0, len(rgb), w * 3))
         return sum(row[i:i + 3] != row[:3] for row in rows for i in range(0, len(row), 3))
 
-    short = check_grid(landscape, cyan, (96, 48))
+    short = check_grid(landscape, cyan.__eq__, (96, 48))
     short_ink = second_line_ink(short)
-    long = check_grid(portrait, pink, (48, 96), "preview-portrait*")
+    long = check_grid(portrait, pink.__eq__, (48, 96), "preview-portrait*")
     assert short[2:] == long[2:], (
         f"Thumbnail orientation and filename length should preserve tile dimensions: {short}, {long}")
     long_ink = second_line_ink(long)
@@ -259,6 +270,12 @@ def check_thumbnails(window, root, wait, xdotool, read):
         wait("corrupt PNG shows file-type artwork at the same tile size", fallback_size, short[2:])
     except AssertionError as error:
         raise AssertionError(f"{error} (decoded tile {short}, fallback tile {fallback_bounds})") from error
-    check_grid(landscape, cyan, (96, 48))
+    check_grid(landscape, cyan.__eq__, (96, 48))
+    x, y, w, _ = check_grid(jpeg, jpeg_pixel, (96, 48))
+    left = read(x + w // 2 - 24, y + 48, 1, 1)
+    right = read(x + w // 2 + 24, y + 48, 1, 1)
+    assert left[0] > 225 and left[2] < 30 and right[0] < 30 and right[2] > 225, (left, right)
     window.set_view("Table")
-    check_compact(landscape, cyan, (32, 16))
+    check_compact(jpeg, jpeg_pixel, (32, 16))
+    window.query(landscape)
+    check_compact(landscape, cyan.__eq__, (32, 16))
