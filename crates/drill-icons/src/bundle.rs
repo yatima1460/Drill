@@ -1,4 +1,4 @@
-//! Read the icon named by one application bundle, through verified directory handles.
+//! Read resident image and icon data through verified directory handles.
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
@@ -25,7 +25,7 @@ pub(super) fn snapshot(path: &Path, is_current: &impl Fn() -> bool) -> Option<Ve
     }
     #[cfg(target_os = "macos")]
     let _policy = crate::macos::MaterializationPolicy::disable()?;
-    let contents = platform::contents(path, is_current)?;
+    let contents = contents(path, is_current)?;
     let info = platform::child(&contents, OsStr::new("Info.plist"), false)?;
     let info = read_bounded(info, MAX_PLIST, is_current)?;
     let name = plist::icon_file(&info).unwrap_or_else(|| "AppIcon".to_owned());
@@ -36,6 +36,11 @@ pub(super) fn snapshot(path: &Path, is_current: &impl Fn() -> bool) -> Option<Ve
     let resources = platform::child(&contents, OsStr::new("Resources"), true)?;
     let icon = platform::child(&resources, OsStr::new(&name), false)?;
     read_bounded(icon, MAX_ICON, is_current)
+}
+
+fn contents(path: &Path, is_current: &impl Fn() -> bool) -> Option<File> {
+    let parent = platform::directory(path, is_current)?;
+    platform::child(&parent, OsStr::new("Contents"), true)
 }
 
 pub(super) fn read_file(
@@ -277,7 +282,7 @@ mod tests {
     fn rejects_named_pipes_and_keeps_the_open_directory_after_a_rename() {
         use std::os::unix::ffi::OsStrExt;
         let (temp, app) = fixture();
-        let original = platform::contents(&app, &|| true).unwrap();
+        let original = contents(&app, &|| true).unwrap();
         let icon = app.join("Contents/Resources/Named.icns");
         let path = std::ffi::CString::new(icon.as_os_str().as_bytes()).unwrap();
         // SAFETY: mkfifo receives a valid, terminated path inside the private fixture.

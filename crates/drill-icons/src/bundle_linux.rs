@@ -13,11 +13,6 @@ enum MountAccess {
     CachedTraversal,
 }
 
-pub(super) fn contents(path: &Path, is_current: &impl Fn() -> bool) -> Option<File> {
-    let parent = directory(path, is_current)?;
-    child(&parent, OsStr::new("Contents"), true)
-}
-
 pub(super) fn directory(path: &Path, is_current: &impl Fn() -> bool) -> Option<File> {
     let start = if path.is_absolute() { c"/" } else { c"." };
     let parent = open_path(libc::AT_FDCWD, start, MountAccess::Local)?;

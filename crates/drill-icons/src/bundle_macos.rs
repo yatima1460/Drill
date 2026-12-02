@@ -13,11 +13,6 @@ use std::path::{Component, Path};
 const DATALESS: u32 = 0x4000_0000; // SF_DATALESS (sys/stat.h)
 const OPEN_FLAGS: i32 = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY;
 
-pub(super) fn contents(path: &Path, is_current: &impl Fn() -> bool) -> Option<File> {
-    let parent = directory(path, is_current)?;
-    child(&parent, OsStr::new("Contents"), true)
-}
-
 pub(super) fn directory(path: &Path, is_current: &impl Fn() -> bool) -> Option<File> {
     let path = std::path::absolute(path).ok()?;
     if !on_local_mount(&path)? {

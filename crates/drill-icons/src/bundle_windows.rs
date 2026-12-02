@@ -52,11 +52,6 @@ const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
 const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_OPEN_NO_RECALL: u32 = 0x0040_0000;
 
-pub(super) fn contents(bundle: &Path, is_current: &impl Fn() -> bool) -> Option<File> {
-    let parent = directory(bundle, is_current)?;
-    child(&parent, OsStr::new("Contents"), true)
-}
-
 pub(super) fn directory(path: &Path, is_current: &impl Fn() -> bool) -> Option<File> {
     let mut parts = path.components();
     let Component::Prefix(prefix) = parts.next()? else {
@@ -261,7 +256,7 @@ mod tests {
             .join(ancestor)
             .join("Example.app");
         std::fs::create_dir_all(app.join("Contents")).unwrap();
-        assert!(contents(&app, &|| true).is_some());
+        assert!(super::super::contents(&app, &|| true).is_some());
     }
 
     #[test]
@@ -293,7 +288,7 @@ mod tests {
             r"\\.\pipe\Example.app",
             r"C:Example.app",
         ] {
-            assert!(contents(Path::new(path), &|| true).is_none(), "{path}");
+            assert!(directory(Path::new(path), &|| true).is_none(), "{path}");
         }
     }
 
