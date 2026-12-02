@@ -935,13 +935,16 @@ static void expect_grid_thumbnail(COLORREF left, COLORREF right, bool portrait, 
         HDC dc = GetDC(list);
         REQUIRE(dc);
         int x = rect.left + width / 2, y = rect.top + height / 2;
+        // Native ListView can include tile padding in LVIR_ICON. Place the
+        // probes relative to the artwork size inside that rectangle.
+        int offset = side / 3;
         center = GetPixel(dc, x, y);
-        before = GetPixel(dc, x - width / 3, y);
-        after = GetPixel(dc, x + width / 3, y);
-        above = GetPixel(dc, x, y - height / 3);
-        below = GetPixel(dc, x, y + height / 3);
-        background = GetPixel(dc, x - width / 3, y - height / 3);
-        translucent = GetPixel(dc, x, y + height * 3 / 16);
+        before = GetPixel(dc, x - offset, y);
+        after = GetPixel(dc, x + offset, y);
+        above = GetPixel(dc, x, y - offset);
+        below = GetPixel(dc, x, y + offset);
+        background = GetPixel(dc, x - offset, y - offset);
+        translucent = GetPixel(dc, x, y + side * 3 / 16);
         ReleaseDC(list, dc);
         bool alpha_matches = !half_alpha ||
             (abs(2 * GetRValue(translucent) - GetRValue(left) - GetRValue(background)) <= 4 &&
