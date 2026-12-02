@@ -939,16 +939,10 @@ static void expect_grid_thumbnail(COLORREF color, bool portrait) {
     fail("96-pixel thumbnail and transparent aspect-fit padding");
 }
 
-static void test_grid_cache(void) {
-    stage = "checking grid cache sizing and repeated 4K paints";
+static void check_grid_repaints(int limit, bool available) {
+    stage = available ? "checking available thumbnails in repeated 4K paints" :
+                        "checking unavailable thumbnails in repeated 4K paints";
     enum { VIEWPORT_TILES = 26 * 15 };
-    int limit = icon_grid_slot_limit(3840, 2160, 148, 148);
-    REQUIRE(limit == 27 * 16 + ICON_TYPE_MARGIN);
-    REQUIRE(icon_grid_slot_limit(7680, 4320, 148, 148) == 53 * 31 + ICON_TYPE_MARGIN);
-    REQUIRE(icon_grid_slot_limit(3840, 2160, 296, 296) == ICON_DEFAULT_SLOTS);
-    REQUIRE(icon_grid_slot_limit(3840, 2160, 0, 0) == ICON_DEFAULT_SLOTS);
-    REQUIRE(icon_grid_slot_limit(INT32_MAX, INT32_MAX, 1, 1) == ICON_MAX_SLOTS);
-
     uint64_t used[ICON_MAX_SLOTS] = {0}, clock = 0;
     int keys[ICON_MAX_SLOTS] = {0}, count = ICON_DEFAULT_SLOTS;
     for (int i = 0; i < count; ++i) {
@@ -961,13 +955,14 @@ static void test_grid_cache(void) {
         for (int i = 0; i < VIEWPORT_TILES; ++i) {
             int key = ICON_DEFAULT_SLOTS + 1 + i;
             int slot = 0;
-            while (slot < count && keys[slot] != key) ++slot;
+            while (slot < count && abs(keys[slot]) != key) ++slot;
             if (slot == count) {
                 slot = icon_next_slot(count, limit, used);
                 if (slot == count) ++count;
-                keys[slot] = key;
+                keys[slot] = available ? key : -key;
                 ++loads;
             }
+            REQUIRE(keys[slot] == (available ? key : -key));
             used[slot] = ++clock;
         }
         REQUIRE(loads == (paint == 0 ? VIEWPORT_TILES : 0));
@@ -980,6 +975,18 @@ static void test_grid_cache(void) {
             }
         }
     }
+}
+
+static void test_grid_cache(void) {
+    stage = "checking grid cache sizing";
+    int limit = icon_grid_slot_limit(3840, 2160, 148, 148);
+    REQUIRE(limit == 27 * 16 + ICON_TYPE_MARGIN);
+    REQUIRE(icon_grid_slot_limit(7680, 4320, 148, 148) == 53 * 31 + ICON_TYPE_MARGIN);
+    REQUIRE(icon_grid_slot_limit(3840, 2160, 296, 296) == ICON_DEFAULT_SLOTS);
+    REQUIRE(icon_grid_slot_limit(3840, 2160, 0, 0) == ICON_DEFAULT_SLOTS);
+    REQUIRE(icon_grid_slot_limit(INT32_MAX, INT32_MAX, 1, 1) == ICON_MAX_SLOTS);
+    check_grid_repaints(limit, true);
+    check_grid_repaints(limit, false);
 }
 
 static void test_thumbnails(void) {

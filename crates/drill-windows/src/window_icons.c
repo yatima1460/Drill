@@ -31,9 +31,10 @@ typedef struct {
 } DrillTypeWorker;
 
 typedef struct {
-    uint64_t id;  // Embedded icons use the model's stable row ID. Types share an entry.
+    uint64_t id;  // Row artwork uses the model's stable ID. Types share an entry.
     DrillTypeName extension;
-    int large_index;
+    int small_index, large_index;
+    bool thumbnail_missing;
 } DrillIconSlot;
 
 typedef struct DrillWinIcons {
@@ -42,7 +43,7 @@ typedef struct DrillWinIcons {
     DrillTypeWorker *worker;
     HIMAGELIST images, large_images;
     int file, folder, application, large_file, large_folder, large_application;
-    int first_slot, count, slot_limit, size, large_size;
+    int count, slot_limit, size, large_size;
     uint64_t clock, generation;
     uint64_t misses[512];
     DrillIconSlot slots[ICON_MAX_SLOTS];
@@ -326,7 +327,8 @@ void drill_win_icons_reset(DrillWinIcons *icons) {
     if (icons->images && icons->large_images && icons->size == size && icons->large_size == large) return;
     icons->size = size;
     icons->large_size = large;
-    for (unsigned i = 0; i < ARRAYSIZE(icons->slots); ++i) icons->slots[i].large_index = -1;
+    for (unsigned i = 0; i < ARRAYSIZE(icons->slots); ++i)
+        icons->slots[i].small_index = icons->slots[i].large_index = -1;
     HIMAGELIST images = ImageList_Create(size, size, ILC_COLOR32 | ILC_MASK, 3, 8);
     HIMAGELIST previous = icons->images, previous_large = icons->large_images;
     icons->large_images = ImageList_Create(large, large, ILC_COLOR32 | ILC_MASK, 3, 8);
@@ -339,7 +341,6 @@ void drill_win_icons_reset(DrillWinIcons *icons) {
     icons->file = images ? stock_list_icon(images, SIID_DOCNOASSOC) : -1;
     icons->folder = images ? stock_list_icon(images, SIID_FOLDER) : -1;
     icons->application = images ? stock_list_icon(images, SIID_APPLICATION) : -1;
-    icons->first_slot = images ? ImageList_GetImageCount(images) : 0;
     ListView_SetImageList(icons->table, images, LVSIL_SMALL);
     ListView_SetImageList(icons->table, icons->large_images, LVSIL_NORMAL);
     TreeView_SetImageList(icons->tree, images, TVSIL_NORMAL);
@@ -410,35 +411,40 @@ static int find_list_icon(DrillWinIcons *icons, uint64_t id, const WCHAR *extens
     return -1;
 }
 
+static void remember_icon_slot(DrillWinIcons *icons, int slot, uint64_t id, const WCHAR *extension,
+                               bool thumbnail_missing) {
+    if (slot == icons->count) ++icons->count;
+    icons->slots[slot].id = id;
+    icons->slots[slot].thumbnail_missing = thumbnail_missing;
+    icons->used[slot] = ++icons->clock;
+    if (!id) memcpy(icons->slots[slot].extension, extension, (wcslen(extension) + 1) * sizeof(WCHAR));
+}
+
 static int store_list_icon(DrillWinIcons *icons, uint64_t id, const WCHAR *extension,
                            HICON image, HICON large_image) {
     int slot = icon_next_slot(icons->count, icons->slot_limit, icons->used);
-    int position = icons->first_slot + slot;
-    int index = ImageList_ReplaceIcon(icons->images,
-        position < ImageList_GetImageCount(icons->images) ? position : -1, image);
+    DrillIconSlot *entry = &icons->slots[slot];
+    int index = ImageList_ReplaceIcon(icons->images, entry->small_index, image);
     int large_index = !icons->large_images || index < 0 ? -1 :
-        ImageList_ReplaceIcon(icons->large_images, icons->slots[slot].large_index,
-                              large_image ? large_image : image);
+        ImageList_ReplaceIcon(icons->large_images, entry->large_index, large_image ? large_image : image);
     DestroyIcon(image);
     if (large_image) DestroyIcon(large_image);
     if (index < 0) return -1;
+    entry->small_index = index;
     if (icons->large_images && large_index < 0) {
         // The small image changed. Drop its old cache key and let a later
         // paint retry the missing large image without binding it to that key.
         icons->used[slot] = 0;
         return -1;
     }
-    if (slot == icons->count) ++icons->count;
-    icons->slots[slot].id = id;
-    icons->slots[slot].large_index = large_index;
-    icons->used[slot] = ++icons->clock;
-    if (!id) memcpy(icons->slots[slot].extension, extension, (wcslen(extension) + 1) * sizeof(WCHAR));
+    entry->large_index = large_index;
+    remember_icon_slot(icons, slot, id, extension, false);
     return slot;
 }
 
 static int icon_index(const DrillWinIcons *icons, int slot, bool large, int fallback) {
     if (slot < 0) return fallback;
-    int index = large ? icons->slots[slot].large_index : icons->first_slot + slot;
+    int index = large ? icons->slots[slot].large_index : icons->slots[slot].small_index;
     return index < 0 ? fallback : index;
 }
 
@@ -454,10 +460,16 @@ int drill_win_icons_get(DrillWinIcons *icons, uint64_t id, bool exe, bool appima
     DrillTypeName extension;
     icon_type_name(path, extension);
     int cached = find_list_icon(icons, id, NULL);
-    if (cached >= 0) return icon_index(icons, cached, large, fallback);
-    if (row.image_thumbnail && painting) {
+    if (cached >= 0 && !icons->slots[cached].thumbnail_missing) return icon_index(icons, cached, large, fallback);
+    if (row.image_thumbnail && painting && cached < 0) {
         uint8_t rgba[DRILL_THUMBNAIL_BYTES];
-        if (drill_thumbnail(icons->model, id, rgba) == 1) {
+        int status = drill_thumbnail(icons->model, id, rgba);
+        if (status < 0) {
+            // Hold the negative for this viewport without creating a raster
+            // or preventing the shared extension icon from arriving later.
+            int slot = icon_next_slot(icons->count, icons->slot_limit, icons->used);
+            remember_icon_slot(icons, slot, id, NULL, true);
+        } else if (status == 1) {
             HICON small_image = rgba_result_icon(rgba, DRILL_THUMBNAIL_SIDE, icons->size);
             HICON large_image = icons->large_images ?
                 rgba_result_icon(rgba, DRILL_THUMBNAIL_SIDE, icons->large_size) : NULL;
