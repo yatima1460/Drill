@@ -125,7 +125,7 @@ final class SearchModel: ObservableObject {
     private static let limitResultsKey = "limitSearchResults"
     private static let pageSizeKey = "searchResultPageSize"
 
-    @Published var query = "" {
+    @Published var query: String {
         didSet {
             // Rust regexes distinguish composed and decomposed Unicode.
             if !oldValue.utf8.elementsEqual(query.utf8) { replaceSearch() }
@@ -168,6 +168,8 @@ final class SearchModel: ObservableObject {
     }
 
     private let root: URL?
+    private let semanticDemo: SemanticDemo?
+    var isSemanticDemo: Bool { semanticDemo != nil }
     private let defaults: UserDefaults
     private var additionalRoots: [Data] = []
     private let discoveryCache = drill_discovery_cache_create()
@@ -179,14 +181,18 @@ final class SearchModel: ObservableObject {
     private var lookahead: SearchRow?
     private var handle: OpaquePointer?
     private var polling: Task<Void, Never>?
+    private var semanticRows: ArraySlice<SearchRow> = []
 
     init(root: URL? = nil, defaults: UserDefaults = .standard, pollBatchSize: UInt32 = 64, pageSize: UInt32 = 10_000,
+         semanticDemo: SemanticDemo? = nil,
          openURL: @escaping (URL) -> Void = { url in
              NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
                  if let error { DispatchQueue.main.async { NSApp.presentError(error) } }
              }
          }) {
         self.root = root
+        self.semanticDemo = root == nil ? nil : semanticDemo
+        _query = Published(wrappedValue: root != nil && semanticDemo != nil ? "March power bill" : "")
         self.defaults = defaults
         searchInsidePhotosLibraries = Self.savedBoolean(forKey: Self.searchInsidePhotosLibrariesKey, in: defaults) ?? false
         limitResults = Self.savedBoolean(forKey: Self.limitResultsKey, in: defaults) ?? true
@@ -273,7 +279,12 @@ final class SearchModel: ObservableObject {
     }
 
     private func resumeIfPageHasRoom() {
-        guard canContinue, pageRemaining > 0, let handle, let lookahead else { return }
+        guard canContinue, pageRemaining > 0 else { return }
+        if !semanticRows.isEmpty {
+            appendSemanticPage()
+            return
+        }
+        guard let handle, let lookahead else { return }
         self.lookahead = nil
         append([lookahead])
         drill_search_set_paused(handle, false)
@@ -301,6 +312,10 @@ final class SearchModel: ObservableObject {
             return
         }
         phase = .searching
+        if let root, let semanticDemo, mode == .files, SemanticDemo.usesSemanticSearch(for: query) {
+            scheduleSemanticSearch(semanticDemo, in: root, debounce: debounce)
+            return
+        }
         // The bridge starts workers without waiting for query parsing or filesystem I/O.
         if !debounce { start() }
         schedulePolls(starting: debounce)
@@ -312,6 +327,40 @@ final class SearchModel: ObservableObject {
         drill_search_free(handle)
         handle = nil
         lookahead = nil
+        semanticRows = []
+    }
+
+    private func scheduleSemanticSearch(_ demo: SemanticDemo, in root: URL, debounce: Bool) {
+        let query = self.query
+        polling = Task { @MainActor [weak self] in
+            do {
+                if debounce { try await Task.sleep(nanoseconds: 250_000_000) }
+                let paths = try await demo.search(query)
+                try Task.checkCancellation()
+                let matches = try await SemanticDemo.rows(for: paths, in: root)
+                guard !Task.isCancelled, let self else { return }
+                self.polling = nil
+                self.semanticRows = matches[...]
+                self.appendSemanticPage()
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.polling = nil
+                self.validationMessage = "The local semantic search is unavailable."
+                self.phase = .invalid
+            }
+        }
+    }
+
+    private func appendSemanticPage() {
+        let page = Array(semanticRows.prefix(pageRemaining))
+        semanticRows.removeFirst(page.count)
+        if semanticRows.isEmpty {
+            semanticRows = []
+            phase = .finished
+        } else {
+            phase = .paused
+        }
+        append(page)
     }
 
     // Rust limits each poll to one small batch. Give the main actor a turn for

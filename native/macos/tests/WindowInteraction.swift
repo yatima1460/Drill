@@ -112,6 +112,7 @@ private struct WindowInteractionTest {
         do {
             try checkMinimizedPanelQuit()
             try exerciseWindow()
+            try checkSemanticDemo()
             try checkStreamingBacklog()
             try exerciseResultIcons()
             try exerciseResultViews()
