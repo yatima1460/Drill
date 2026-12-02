@@ -20,17 +20,7 @@ const MAX_PLIST: usize = 256 * 1024;
 const MAX_ICON: usize = 16 * 1024 * 1024;
 
 pub(super) fn snapshot(path: &Path, is_current: &impl Fn() -> bool) -> Option<Vec<u8>> {
-    if !is_current() || !path.extension()?.eq_ignore_ascii_case("app") {
-        return None;
-    }
-    #[cfg(windows)]
-    let path_length = {
-        use std::os::windows::ffi::OsStrExt;
-        path.as_os_str().encode_wide().take(32_768).count()
-    };
-    #[cfg(not(windows))]
-    let path_length = path.as_os_str().as_encoded_bytes().len();
-    if path_length > 32_767 || path.components().count() > 128 {
+    if !is_current() || !path.extension()?.eq_ignore_ascii_case("app") || !bounded_path(path) {
         return None;
     }
     #[cfg(target_os = "macos")]
@@ -46,6 +36,35 @@ pub(super) fn snapshot(path: &Path, is_current: &impl Fn() -> bool) -> Option<Ve
     let resources = platform::child(&contents, OsStr::new("Resources"), true)?;
     let icon = platform::child(&resources, OsStr::new(&name), false)?;
     read_bounded(icon, MAX_ICON, is_current)
+}
+
+pub(super) fn read_file(
+    path: &Path,
+    limit: usize,
+    is_current: &impl Fn() -> bool,
+) -> Option<Vec<u8>> {
+    if !is_current() || !bounded_path(path) {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    let _policy = crate::macos::MaterializationPolicy::disable()?;
+    let parent = platform::directory(path.parent()?, is_current)?;
+    if !is_current() {
+        return None;
+    }
+    let file = platform::child(&parent, path.file_name()?, false)?;
+    read_bounded(file, limit, is_current)
+}
+
+fn bounded_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    let path_length = {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str().encode_wide().take(32_768).count()
+    };
+    #[cfg(not(windows))]
+    let path_length = path.as_os_str().as_encoded_bytes().len();
+    path_length <= 32_767 && path.components().take(129).count() <= 128
 }
 
 fn read_bounded(mut file: File, limit: usize, is_current: &impl Fn() -> bool) -> Option<Vec<u8>> {
@@ -200,6 +219,56 @@ mod tests {
             .set_len(MAX_PLIST as u64 + 1)
             .unwrap();
         assert!(snapshot(&app, &|| true).is_none());
+    }
+
+    #[test]
+    fn caps_path_length_and_depth() {
+        assert!(bounded_path(Path::new(&"a/".repeat(128))));
+        assert!(bounded_path(Path::new(&"a".repeat(32_767))));
+        assert!(!bounded_path(Path::new(&"a/".repeat(129))));
+        assert!(!bounded_path(Path::new(&"a".repeat(32_768))));
+    }
+
+    #[test]
+    fn reads_only_bounded_regular_files() {
+        let temp = crate::test_directory::private_temp_dir();
+        let path = temp.path().canonicalize().unwrap().join("photo.png");
+        fs::write(&path, b"photo").unwrap();
+        assert_eq!(
+            read_file(&path, 5, &|| true).as_deref(),
+            Some(&b"photo"[..])
+        );
+        assert!(read_file(&path, 4, &|| true).is_none());
+        assert!(read_file(&path, 5, &|| false).is_none());
+        assert!(read_file(path.parent().unwrap(), 5, &|| true).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[allow(unsafe_code)]
+    fn skips_symlinks_pipes_and_nonlocal_mounts_for_thumbnails() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+
+        let temp = crate::test_directory::private_temp_dir();
+        let dir = temp.path().canonicalize().unwrap();
+        let photo = dir.join("photo.png");
+        fs::write(&photo, b"photo").unwrap();
+
+        let link = dir.join("link.png");
+        symlink(&photo, &link).unwrap();
+        assert!(read_file(&link, 5, &|| true).is_none());
+        let subdir = dir.join("linked-dir");
+        symlink(&dir, &subdir).unwrap();
+        assert!(read_file(&subdir.join("photo.png"), 5, &|| true).is_none());
+
+        let pipe = dir.join("pipe.png");
+        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        // SAFETY: name is a NUL-terminated path in the private fixture.
+        let created = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+        assert_eq!(created, 0);
+        assert!(read_file(&pipe, 5, &|| true).is_none());
+        assert!(platform::directory(Path::new("/proc"), &|| true).is_none());
     }
 
     #[cfg(unix)]
