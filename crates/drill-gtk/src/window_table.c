@@ -439,6 +439,7 @@ static void grid_label_render(GtkCellRenderer *cell, cairo_t *cr, GtkWidget *wid
     cairo_save(cr);
     gdk_cairo_rectangle(cr, area);
     cairo_clip(cr);
+    // GTK applies the native cell style and state before calling this vfunc.
     gtk_render_layout(gtk_widget_get_style_context(widget), cr, area->x + GRID_LABEL_PADDING,
                       area->y + GRID_LABEL_PADDING, layout);
     cairo_restore(cr);
@@ -487,8 +488,10 @@ static gboolean grid_draw(GtkWidget *grid, cairo_t *cr G_GNUC_UNUSED, DrillGtkTa
         table->grid_first = gtk_tree_path_get_indices(first)[0];
         table->grid_last = gtk_tree_path_get_indices(last)[0];
     } else {
+        table->grid_first = 0;
         table->grid_last = -1;
     }
+    drill_gtk_actions_grid_visible(table->actions, (guint)(table->grid_last - table->grid_first + 1));
     return FALSE;
 }
 

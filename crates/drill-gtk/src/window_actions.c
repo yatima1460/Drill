@@ -530,6 +530,10 @@ void drill_gtk_actions_set_view(DrillGtkActions *actions, GtkWidget *view) {
     drill_gtk_icon_cache_set_view(actions->icons, view);
 }
 
+void drill_gtk_actions_grid_visible(DrillGtkActions *actions, guint visible) {
+    drill_gtk_icon_cache_grid_visible(actions->icons, visible);
+}
+
 gboolean drill_gtk_actions_highlight_matches(const DrillGtkActions *actions) {
     return drill_gtk_highlight_matches(actions->panels);
 }

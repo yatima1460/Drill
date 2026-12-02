@@ -12,6 +12,7 @@ DrillGtkActions *drill_gtk_actions_new(GtkWindow *window, GtkWidget *search_entr
                                       void (*view_changed)(void *, DrillGtkViewMode),
                                       void (*display_changed)(void *), void *context);
 void drill_gtk_actions_set_view(DrillGtkActions *actions, GtkWidget *view);
+void drill_gtk_actions_grid_visible(DrillGtkActions *actions, guint visible);
 gboolean drill_gtk_actions_highlight_matches(const DrillGtkActions *actions);
 gboolean drill_gtk_actions_monospaced_metadata(const DrillGtkActions *actions);
 void drill_gtk_actions_free(DrillGtkActions *actions);

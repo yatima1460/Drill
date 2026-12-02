@@ -429,7 +429,8 @@ def test(binary):
         )
         env = dict(os.environ, XDG_CONFIG_HOME=str(home / "config"),
                    XDG_DATA_HOME=str(apps.parent), LC_ALL="C.UTF-8")
-        process = subprocess.Popen([binary, "--root", root], env=env)
+        # Run the pixel assertions against GTK's built-in light palette.
+        process = subprocess.Popen([binary, "--root", root], env=dict(env, GTK_THEME="Adwaita"))
         try:
             check_window(root, marker, home / "config/drill/interface.ini")
             assert process.wait(timeout=10) == 0, "Escape must close the application"

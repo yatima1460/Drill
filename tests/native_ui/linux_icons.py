@@ -130,7 +130,7 @@ def write_png(path, width, height, color):
 
 
 def check_thumbnails(window, root, wait, xdotool, read):
-    landscape = "preview-landscape.PNG"
+    landscape = "wide.PNG"
     portrait = "preview-portrait-with-a-long-filename-to-exercise-two-lines.png"
     corrupt = "preview-corrupt.png"
     cyan, pink = bytes((0, 231, 211)), bytes((249, 21, 161))
@@ -194,6 +194,8 @@ def check_thumbnails(window, root, wait, xdotool, read):
 
         def centered_thumbnail():
             left, top, width, height = image_box(read(x, y, w, h), w, color)
+            # AT-SPI reports the renderer's layout area. GtkIconView draws
+            # item padding outside it, so the artwork starts within y=0…95.
             return ((width, height) == size and abs(2 * left + width - w) <= 2 and
                     abs(2 * top + height - 96) <= 2)
 
@@ -211,7 +213,22 @@ def check_thumbnails(window, root, wait, xdotool, read):
     short_ink = second_line_ink(short)
     long = check_grid(portrait, pink, (48, 96), "preview-portrait*")
     assert short == long, "Thumbnail orientation and filename length should preserve tile bounds"
-    assert second_line_ink(long) > short_ink + 30, "Long filename should wrap"
+    long_ink = second_line_ink(long)
+    assert long_ink > short_ink + 30, (
+        f"Long filename should wrap: second-line pixels short={short_ink}, long={long_ink}, "
+        f"tile={long}")
+    xdotool("key", "Down")
+
+    def selected_label_uses_theme():
+        x, y, w, h = long
+        # Crop the rounded selection background and keep the label only.
+        rgb = read(x + 8, y + 100, w - 16, h - 102)
+        pixels = list(zip(rgb[0::3], rgb[1::3], rgb[2::3]))
+        blue = sum(b > r + 60 and b > g + 30 for r, g, b in pixels)
+        white = sum(min(pixel) > 225 for pixel in pixels)
+        return blue > len(pixels) // 2 and white > 30
+
+    wait("selected Grid label uses Adwaita's light text on blue", selected_label_uses_theme, True)
     x, y, w, h = grid_query(corrupt)
     assert short == (x, y, w, h), "Fallback artwork should preserve tile bounds"
 

@@ -8,6 +8,7 @@
 typedef struct DrillGtkIcons DrillGtkIcons;
 DrillGtkIcons *drill_gtk_icon_cache_new(GtkWidget *redraw);
 void drill_gtk_icon_cache_set_view(DrillGtkIcons *cache, GtkWidget *view);
+void drill_gtk_icon_cache_grid_visible(DrillGtkIcons *cache, guint visible);
 void drill_gtk_icon_cache_clear(DrillGtkIcons *icons);
 void drill_gtk_icon_cache_free(DrillGtkIcons *icons);
 // Both functions return owned references, or NULL when unavailable.

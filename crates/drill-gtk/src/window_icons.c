@@ -1,7 +1,10 @@
 #include "window_icons.h"
 #include <string.h>
 
-enum { ICON_SIZE = 32, CACHE_LIMIT = 512, MAX_LOOKUPS = 8 };
+enum {
+    ICON_SIZE = 32, MAX_LOOKUPS = 8,
+    CACHE_LIMIT = 512, MAX_GRID_CACHE_LIMIT = 2048, GRID_CACHE_HEADROOM = 128
+};
 
 typedef struct {
     uint64_t id;
@@ -13,7 +16,7 @@ struct DrillGtkIcons {
     GHashTable *by_id;
     GWeakRef redraw;
     GCancellable *cancel;
-    guint active;
+    guint active, limit;
     guint refs; // Cache and completions live on the GTK thread.
     uint64_t generation;
     gboolean closed;
@@ -38,11 +41,20 @@ DrillGtkIcons *drill_gtk_icon_cache_new(GtkWidget *redraw) {
     g_weak_ref_init(&cache->redraw, redraw);
     cache->cancel = g_cancellable_new();
     cache->refs = 1;
+    cache->limit = CACHE_LIMIT;
     return cache;
 }
 
 void drill_gtk_icon_cache_set_view(DrillGtkIcons *cache, GtkWidget *view) {
     g_weak_ref_set(&cache->redraw, view);
+    cache->limit = CACHE_LIMIT;
+}
+
+void drill_gtk_icon_cache_grid_visible(DrillGtkIcons *cache, guint visible) {
+    // Reserve room for an entire large viewport plus a partial scroll. When
+    // it shrinks, keep resident artwork until the next miss requires space.
+    cache->limit = MAX(CACHE_LIMIT, MIN(visible, MAX_GRID_CACHE_LIMIT - GRID_CACHE_HEADROOM) +
+                                   GRID_CACHE_HEADROOM);
 }
 
 void drill_gtk_icon_cache_clear(DrillGtkIcons *cache) {
@@ -264,7 +276,7 @@ GdkPixbuf *drill_gtk_icon_get(DrillGtkIcons *cache, DrillModel *model, uint64_t 
     CachedIcon *icon = g_hash_table_lookup(cache->by_id, &id);
     gboolean needs_type = FALSE;
     if (!icon) {
-        if (g_hash_table_size(cache->by_id) >= CACHE_LIMIT)
+        if (g_hash_table_size(cache->by_id) >= cache->limit)
             drill_gtk_icon_cache_clear(cache);
         icon = g_new0(CachedIcon, 1);
         icon->id = id;
