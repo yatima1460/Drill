@@ -13,26 +13,28 @@ We tested one of the [RustProject Delusional Plan](https://github.com/yatima1460
 
 ## Results on Apple Silicon
 
-macOS 27.2.1, 12 default workers, warm filesystem caches, one unreported warmup per query per condition, and seven measured repetitions in shuffled blocks. The holdout was authored independently before running the comparisons. All conditions returned identical paths and match tiers in every block. The experiment measures native arrival, excluding UI polling, display sorting, rendering, and the 250 ms typing debounce. All model calls finished inside that debounce in both runs. The table shows nearest-rank p50, which uses the lower middle sample when the count is even.
+macOS 27.2.1, 12 default workers, warm filesystem caches, one unreported warmup per query per condition, and seven measured repetitions in shuffled blocks. The holdout was authored independently before running the comparisons. Every indexed directory in the two larger fixtures had the same modification time. All conditions returned identical paths and match tiers in every block.
 
-| Fixture | Condition | Target folders in top 8 | Target first | Target position p50 | Paired target time p50 vs. ordinary |
+The table shows the second run. Medians use the midpoint of the two middle samples. Time deltas pair scans within each block. Native arrival excludes display sorting, rendering, UI polling, and the 250 ms typing debounce. All model calls finished inside that debounce in both runs.
+
+| Fixture | Condition | Target folders in top 8 | Target first | Median target position | Paired median target time vs. ordinary |
 | --- | --- | ---: | ---: | ---: | ---: |
 | 129 files | Ordinary | — | 42/56 | 1 | — |
-| | Folder words | 1/8 | 42/56 | 1 | <0.01 ms |
-| | Nomic | 6/8 | 42/56 | 1 | −0.01 ms |
-| | Known target folder | 8/8 | 42/56 | 1 | −0.03 ms |
-| 50,024 files | Ordinary | — | 3/56 | 3 | — |
-| | Folder words | 4/8 | 9/56 | 2 | −0.43 ms |
-| | Nomic | 7/8 | 22/56 | 2 | −1.20 ms |
-| | Known target folder | 8/8 | 17/56 | 2 | −3.67 ms |
+| | Folder words | 1/8 | 42/56 | 1 | −0.03 ms |
+| | Nomic | 6/8 | 42/56 | 1 | −0.02 ms |
+| | Known target folder | 8/8 | 42/56 | 1 | −0.02 ms |
+| 50,024 files | Ordinary | — | 2/56 | 2 | — |
+| | Folder words | 4/8 | 12/56 | 2 | −0.19 ms |
+| | Nomic | 7/8 | 25/56 | 2 | −1.02 ms |
+| | Known target folder | 8/8 | 14/56 | 2 | −5.13 ms |
 | 104,180 files | Ordinary | — | 0/70 | 3 | — |
-| | Folder words | 3/10 | 0/70 | 2 | −0.50 ms |
-| | Nomic | 6/10 | 2/70 | 3 | −7.56 ms |
-| | Known target folder | 10/10 | 14/70 | 2 | −21.06 ms |
+| | Folder words | 3/10 | 0/70 | 2 | −0.52 ms |
+| | Nomic | 6/10 | 3/70 | 3 | −6.12 ms |
+| | Known target folder | 10/10 | 14/70 | 2 | −17.67 ms |
 
-On the holdout, query ranking p50 was 0.023 ms for folder words and 10.952 ms for Nomic with its loopback relay. At the 95th percentile, those costs were 0.049 ms and 12.566 ms. Nomic took about 208 ms to start and 630 ms to prepare the holdout's 64 folder vectors. The paired p50 for completion time changed by at most 0.13 ms across the comparisons against ordinary traversal. In this run, Nomic and folder words were within 0.01 ms of each other in paired native target latency at p50 on the holdout. In the first run, Nomic led by 0.11 ms at p50. With the midpoint of the two middle samples as the median, Nomic saved 4.26 ms versus ordinary traversal on the holdout in the second run and 4.20 ms in the first.
+On the holdout, query ranking p50 was 0.033 ms for folder words and 11.185 ms for Nomic with its loopback relay. At the 95th percentile, those costs were 0.072 ms and 13.324 ms. Nomic took about 90 ms to start and 634 ms to prepare the holdout's 64 folder vectors in the second run. Paired median scan completion differed by at most 0.16 ms across comparisons against ordinary traversal in both runs. Compared directly with folder words, Nomic took 0.34 ms longer to deliver the target in the median paired scan in the first run and 0.03 ms longer in the second.
 
-The first run produced the same holdout p50 positions and top-eight counts. Native target-first counts for Nomic were 23/56 and 0/70 on the two larger fixtures in that run. More accurate model hints did not consistently put the result on top. The known target folder moved the right file into first place in 14 of 70 holdout runs in both runs. Concurrent directory scanning and where the entry sits in the directory can still determine which result arrives first. Filesystem order, displayed rank and user-visible latency need their own tests before changing the product.
+The two runs produced the same holdout median positions and top-eight counts. Nomic put the target first in 4 of 70 holdout scans in the first run and 3 of 70 in the second. The known target folder put the file first in 14 of 70 scans in both runs. Six holdout queries also matched a directory. For three of them, the target file's own parent could arrive as a result before the scanner opened it. Concurrent scanning can also let a different worker emit a result first. Higher folder recall alone had limited effect on the target file's position, and displayed rank remains unmeasured.
 
 ## Reproduce
 

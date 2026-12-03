@@ -260,14 +260,13 @@ def run_fixture(args, model_port, work, name, paths, tasks):
         raise ValueError(f"{name} fixture is missing targets: {sorted(missing)}")
     root = work / name
     BENCH["materialize"](root, paths)
-    if name != "demo":
-        # Ordinary priority orders sibling paths by length, mtime and pathname.
-        # Fix mtime so fixture creation timing cannot influence that order.
-        for child in root.iterdir():
-            os.utime(child, (FIXTURE_MTIME, FIXTURE_MTIME))
     started = perf_counter_ns()
     index = RELAY["build_folder_index"](model_port, paths)
     build_ns = perf_counter_ns() - started
+    if name != "demo":
+        # Sibling priority uses mtime at every depth. Normalize it before scanning.
+        for folder in index:
+            os.utime(root / folder, (FIXTURE_MTIME, FIXTURE_MTIME))
     started = perf_counter_ns()
     lexical_index = build_lexical_index(index)
     lexical_build_ns = perf_counter_ns() - started
