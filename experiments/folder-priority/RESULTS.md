@@ -15,13 +15,13 @@ We tested one of the [RustProject Delusional Plan](https://github.com/yatima1460
 
 macOS 27.2.1, 12 default workers, warm filesystem caches, one unreported warmup per query per condition, and seven measured repetitions in shuffled blocks. The holdout was authored independently before running the comparisons. Every indexed directory in the two larger fixtures had the same modification time. All conditions returned identical paths and match tiers in every block.
 
-The table shows the second run. Medians use the midpoint of the two middle samples. Time deltas pair scans within each block. Native arrival excludes display sorting, rendering, UI polling, and the 250 ms typing debounce. All model calls finished inside that debounce in both runs.
+The table shows the second run. Medians use the midpoint of the two middle samples. Time deltas pair scans within each block. Native arrival excludes display sorting, rendering, UI polling, and the 250 ms typing debounce. All measured Nomic query calls finished inside that debounce in both runs.
 
 | Fixture | Condition | Target folders in top 8 | Target first | Median target position | Paired median target time vs. ordinary |
 | --- | --- | ---: | ---: | ---: | ---: |
 | 129 files | Ordinary | — | 42/56 | 1 | — |
 | | Folder words | 1/8 | 42/56 | 1 | −0.03 ms |
-| | Nomic | 6/8 | 42/56 | 1 | −0.02 ms |
+| | Nomic | 6/8 | 42/56 | 1 | −0.03 ms |
 | | Known target folder | 8/8 | 42/56 | 1 | −0.02 ms |
 | 50,024 files | Ordinary | — | 2/56 | 2 | — |
 | | Folder words | 4/8 | 12/56 | 2 | −0.19 ms |
