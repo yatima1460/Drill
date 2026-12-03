@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Exercise the local benchmark's fixture, ranking, and metric contracts."""
 
+import argparse
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 import runpy
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 
@@ -18,6 +22,22 @@ def vector(x, y):
 
 
 class BenchmarkTests(unittest.TestCase):
+    def test_resolves_input_paths_and_rejects_directories(self):
+        parser = argparse.ArgumentParser()
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            model = directory / "model.gguf"
+            model.touch()
+            args = SimpleNamespace(model=directory / "unused" / ".." / model.name)
+            BENCH["resolve_input_paths"](parser, args, ("model",))
+            self.assertEqual(args.model, model.resolve())
+
+            args.model = directory
+            with redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit) as failure:
+                BENCH["resolve_input_paths"](parser, args, ("model",))
+            self.assertEqual(failure.exception.code, 2)
+            self.assertIn("--model does not name a local file", errors.getvalue())
+
     def test_reads_quoted_empty_labels_and_rejects_external_paths(self):
         with tempfile.TemporaryDirectory() as temporary:
             corpus = Path(temporary) / "corpus.txt"

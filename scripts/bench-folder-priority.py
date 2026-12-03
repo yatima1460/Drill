@@ -345,11 +345,7 @@ def main():
     args = parser.parse_args()
     if args.files_per_folder < 1 or args.repeats < 1:
         parser.error("--files-per-folder and --repeats must be positive")
-    for name in ("server", "model", "baseline"):
-        path = getattr(args, name).expanduser().resolve()
-        if not path.is_file():
-            parser.error(f"--{name} does not name a local file: {path}")
-        setattr(args, name, path)
+    BENCH["resolve_input_paths"](parser, args, ("server", "model", "baseline"))
     try:
         report = run_benchmark(args)
         args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
