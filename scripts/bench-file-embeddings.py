@@ -482,6 +482,14 @@ def run_benchmark(args):
     }
 
 
+def resolve_input_paths(parser, args, names):
+    for name in names:
+        path = getattr(args, name).expanduser().resolve()
+        if not path.is_file():
+            parser.error(f"--{name} does not name a local file: {path}")
+        setattr(args, name, path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", type=Path, default=DEFAULT_SERVER)
@@ -496,11 +504,7 @@ def main():
     args = parser.parse_args()
     if args.background_count < 0 or args.batch_size < 1 or args.repeats < 1:
         parser.error("batch size and repeats must be positive, and background count cannot be negative")
-    for name in ("server", "model", "baseline", "corpus", "queries"):
-        path = getattr(args, name).expanduser().resolve()
-        if not path.is_file():
-            parser.error(f"--{name} does not name a local file: {path}")
-        setattr(args, name, path)
+    resolve_input_paths(parser, args, ("server", "model", "baseline", "corpus", "queries"))
     try:
         report = run_benchmark(args)
         args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
