@@ -137,7 +137,8 @@ def request_folders(port, query, index):
     status, folders = BENCH["request"](port, route)
     if (status != 200 or not isinstance(folders, list)
             or not all(isinstance(folder, str) and folder in index for folder in folders)
-            or len(folders) > RELAY["RESULT_LIMIT"] or len(set(folders)) != len(folders)):
+            or len(folders) != min(len(index), RELAY["RESULT_LIMIT"])
+            or len(set(folders)) != len(folders)):
         raise ValueError(f"invalid folder ranking for {query!r}: {status}, {folders!r}")
     return folders
 

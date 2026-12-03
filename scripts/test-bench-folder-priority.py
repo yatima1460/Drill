@@ -76,6 +76,17 @@ class FolderBenchmarkTests(unittest.TestCase):
             self.assertEqual(rank("report", build(folder_order)), folders[:8])
         self.assertEqual(rank("café", build(["café", "cafe", "Cafe"])), ["Cafe", "cafe", "café"])
 
+    def test_nomic_requires_a_complete_ranking(self):
+        request = RUNNER["request_folders"]
+        folders = [f"Area/Folder {number}" for number in range(10)]
+        for available, returned in ((folders, folders[:8]), (folders[:3], folders[:3])):
+            with patch.dict(BENCH, {"request": lambda *_: (200, returned)}):
+                self.assertEqual(request(1, "query", available), returned)
+        for truncated in ([], folders[:7]):
+            with patch.dict(BENCH, {"request": lambda *_: (200, truncated)}):
+                with self.assertRaisesRegex(ValueError, "invalid folder ranking"):
+                    request(1, "query", folders)
+
     def test_ranker_deadline_and_abstention(self):
         timed = RUNNER["timed_ranking"]
         deadline = RUNNER["DEBOUNCE_NS"]

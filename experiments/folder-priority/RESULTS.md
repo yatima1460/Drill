@@ -13,9 +13,9 @@ We tested one of the [RustProject Delusional Plan](https://github.com/yatima1460
 
 ## Results on Apple Silicon
 
-macOS 27.2.1, 12 default workers, warm filesystem caches, one unreported warmup per query per condition, and seven measured repetitions in shuffled blocks. The holdout was authored independently before running the comparisons. All conditions returned identical paths and match tiers in every block. The experiment measures native arrival, excluding UI polling, display sorting, rendering, and the 250 ms typing debounce. All model calls finished inside that debounce in both runs.
+macOS 27.2.1, 12 default workers, warm filesystem caches, one unreported warmup per query per condition, and seven measured repetitions in shuffled blocks. The holdout was authored independently before running the comparisons. All conditions returned identical paths and match tiers in every block. The experiment measures native arrival, excluding UI polling, display sorting, rendering, and the 250 ms typing debounce. All model calls finished inside that debounce in both runs. The table shows nearest-rank p50, which uses the lower middle sample when the count is even.
 
-| Fixture | Condition | Target folders in top 8 | Target first | Median target position | Paired median target time vs. ordinary |
+| Fixture | Condition | Target folders in top 8 | Target first | Target position p50 | Paired target time p50 vs. ordinary |
 | --- | --- | ---: | ---: | ---: | ---: |
 | 129 files | Ordinary | — | 42/56 | 1 | — |
 | | Folder words | 1/8 | 42/56 | 1 | <0.01 ms |
@@ -30,9 +30,9 @@ macOS 27.2.1, 12 default workers, warm filesystem caches, one unreported warmup 
 | | Nomic | 6/10 | 2/70 | 3 | −7.56 ms |
 | | Known target folder | 10/10 | 14/70 | 2 | −21.06 ms |
 
-On the holdout, median query ranking cost 0.023 ms for folder words and 10.952 ms for Nomic with its loopback relay. At the 95th percentile, those costs were 0.049 ms and 12.566 ms. Nomic took about 208 ms to start and 630 ms to prepare the holdout's 64 folder vectors. Paired median completion time changed by at most 0.13 ms across the comparisons against ordinary traversal. Nomic and folder words were within 0.01 ms of each other in paired median native target latency on the holdout.
+On the holdout, query ranking p50 was 0.023 ms for folder words and 10.952 ms for Nomic with its loopback relay. At the 95th percentile, those costs were 0.049 ms and 12.566 ms. Nomic took about 208 ms to start and 630 ms to prepare the holdout's 64 folder vectors. The paired p50 for completion time changed by at most 0.13 ms across the comparisons against ordinary traversal. In this run, Nomic and folder words were within 0.01 ms of each other in paired native target latency at p50 on the holdout. In the first run, Nomic led by 0.11 ms at p50. With the midpoint of the two middle samples as the median, Nomic saved 4.26 ms versus ordinary traversal on the holdout in the second run and 4.20 ms in the first.
 
-The first run produced the same holdout median positions and top-eight counts. Native target-first counts for Nomic were 23/56 and 0/70 on the two larger fixtures in that run. More accurate model hints did not consistently put the result on top. The known target folder moved the right file into first place in 14 of 70 holdout runs in both runs. Concurrent directory scanning and where the entry sits in the directory can still determine which result arrives first. Filesystem order, displayed rank and user-visible latency need their own tests before changing the product.
+The first run produced the same holdout p50 positions and top-eight counts. Native target-first counts for Nomic were 23/56 and 0/70 on the two larger fixtures in that run. More accurate model hints did not consistently put the result on top. The known target folder moved the right file into first place in 14 of 70 holdout runs in both runs. Concurrent directory scanning and where the entry sits in the directory can still determine which result arrives first. Filesystem order, displayed rank and user-visible latency need their own tests before changing the product.
 
 ## Reproduce
 
